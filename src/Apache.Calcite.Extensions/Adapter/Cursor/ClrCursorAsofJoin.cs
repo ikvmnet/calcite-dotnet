@@ -161,6 +161,9 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
         /// <inheritdoc />
         public ClrCursorResult Implement(ClrCursorRelImplementor implementor, ClrCursorPrefer pref)
         {
+            // Calcite refuses GEOGRAPHY join keys when the join is implemented, not when it is matched
+            ClrEnumUtils.CheckGeographyJoinKeys(this);
+
             var leftResult = implementor.VisitChild(this, 0, (ClrCursorRel)getLeft(), pref);
             var rightResult = implementor.VisitChild(this, 1, (ClrCursorRel)getRight(), pref);
 
@@ -204,6 +207,9 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
         /// <inheritdoc />
         public ClrCursorAsyncResult ImplementAsync(ClrCursorRelImplementor implementor, ClrCursorPrefer pref)
         {
+            // Calcite refuses GEOGRAPHY join keys when the join is implemented, not when it is matched
+            ClrEnumUtils.CheckGeographyJoinKeys(this);
+
             var leftResult = implementor.VisitChildAsync(this, 0, (ClrCursorRel)getLeft(), pref);
             var rightResult = implementor.VisitChildAsync(this, 1, (ClrCursorRel)getRight(), pref);
 

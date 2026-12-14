@@ -136,6 +136,9 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
         /// <inheritdoc />
         public ClrCursorResult Implement(ClrCursorRelImplementor implementor, ClrCursorPrefer pref)
         {
+            // Calcite refuses GEOGRAPHY join keys when the join is implemented, not when it is matched
+            ClrEnumUtils.CheckGeographyJoinKeys(this);
+
             switch (joinType.name())
             {
                 case nameof(JoinRelType.SEMI):
@@ -151,6 +154,9 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
         /// <inheritdoc />
         public ClrCursorAsyncResult ImplementAsync(ClrCursorRelImplementor implementor, ClrCursorPrefer pref)
         {
+            // Calcite refuses GEOGRAPHY join keys when the join is implemented, not when it is matched
+            ClrEnumUtils.CheckGeographyJoinKeys(this);
+
             switch (joinType.name())
             {
                 case nameof(JoinRelType.SEMI):

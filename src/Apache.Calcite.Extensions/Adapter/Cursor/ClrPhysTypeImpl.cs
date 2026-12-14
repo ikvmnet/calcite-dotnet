@@ -736,7 +736,8 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
         /// A merge join's keys are ascending with nulls last, and two nulls do not compare equal.
         /// </remarks>
         /// <param name="fieldCollation">The collation of the key field; must be ascending with nulls last.</param>
-        /// <returns><c>compareNullsLastForMergeJoin</c> for a nullable field, otherwise <c>compare</c>.</returns>
+        /// <returns><c>compareNullsLastForMergeJoin</c> for a nullable field or a ROW field, otherwise
+        /// <c>compare</c>.</returns>
         string MergeJoinCompareName(RelFieldCollation fieldCollation)
         {
             if (fieldCollation.nullDirection != RelFieldCollation.NullDirection.LAST)
@@ -744,7 +745,69 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
             if (fieldCollation.getDirection() != RelFieldCollation.Direction.ASCENDING)
                 throw new java.lang.AssertionError("direction == ASCENDING");
 
-            return FieldNullable(fieldCollation.getFieldIndex()) ? "compareNullsLastForMergeJoin" : "compare";
+            // even a ROW that is not null can hold a null field, which prevents a join match
+            var index = fieldCollation.getFieldIndex();
+            return FieldNullable(index) || ((RelDataTypeField)rowType.getFieldList().get(index)).getType().isStruct()
+                ? "compareNullsLastForMergeJoin"
+                : "compare";
+        }
+
+        /// <summary>
+        /// Returns whether values of a type are ROW, ARRAY, MULTISET or MAP values, which are not
+        /// <c>Comparable</c>.
+        /// </summary>
+        /// <remarks>
+        /// Mirrors the private <c>PhysTypeImpl.isComposite</c>.
+        /// </remarks>
+        /// <param name="type">The type of a field.</param>
+        /// <returns><see langword="true"/> for a ROW, ARRAY, MULTISET or MAP type.</returns>
+        static bool IsComposite(RelDataType type)
+        {
+            return type.isStruct()
+                || type.getComponentType() != null
+                || type.getSqlTypeName() == SqlTypeName.MAP;
+        }
+
+        /// <summary>
+        /// Returns a call comparing two ROW, ARRAY, MULTISET or MAP values element by element.
+        /// </summary>
+        /// <remarks>
+        /// Mirrors the composite branch of the private <c>PhysTypeImpl.generateComparison</c>. A composite
+        /// type has no collation of its own, so there is no collator to pass.
+        /// </remarks>
+        /// <param name="type">The type of the field compared.</param>
+        /// <param name="method">The <c>Utilities</c> method a field that is not composite would use.</param>
+        /// <param name="left">The left value, typed <see cref="object"/>.</param>
+        /// <param name="right">The right value, typed <see cref="object"/>.</param>
+        /// <returns>A call to the composite counterpart of <paramref name="method"/> in <c>Utilities</c>.</returns>
+        static Expression GenerateCompositeComparison(RelDataType type, string method, Expression left, Expression right)
+        {
+            var compositeMethod = method switch
+            {
+                "compare" => "compareComposite",
+                "compareNullsFirst" => "compareCompositeNullsFirst",
+                "compareNullsLast" => "compareCompositeNullsLast",
+                "compareNullsLastForMergeJoin" => "compareCompositeNullsLastForMergeJoin",
+                _ => throw new java.lang.AssertionError("unexpected comparison method: " + method),
+            };
+
+            if (method == "compareNullsLastForMergeJoin" && type.isStruct())
+            {
+                // a merge join must not match ROW(1, NULL) with ROW(1, NULL), the same check a hash join makes
+                // through GenerateNullAwareAccessor
+                var row = Expression.Parameter(typeof(object), "row");
+                var containsNull = Expression.New(
+                    typeof(DelegatePredicate1<object>).GetConstructors()[0],
+                    Expression.Lambda<Func<object, bool>>(StructIsNullOrContainsNull(row, type), row));
+
+                return Expression.Call(null,
+                    ClrTypes.Resolve(typeof(org.apache.calcite.runtime.Utilities), compositeMethod, [typeof(object), typeof(object), typeof(org.apache.calcite.linq4j.function.Predicate1)]),
+                    left, right, Expression.Convert(containsNull, typeof(org.apache.calcite.linq4j.function.Predicate1)));
+            }
+
+            return Expression.Call(null,
+                ClrTypes.Resolve(typeof(org.apache.calcite.runtime.Utilities), compositeMethod, [typeof(object), typeof(object)]),
+                left, right);
         }
 
         /// <summary>
@@ -784,6 +847,21 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                 var arg0 = FieldReference(ClrEnumUtils.Convert(v0, javaRowClass), index);
                 var arg1 = FieldReference(ClrEnumUtils.Convert(v1, javaRowClass), index);
 
+                var descending = fieldCollation.getDirection() == RelFieldCollation.Direction.DESCENDING;
+                var name = compareMethodName(fieldCollation);
+
+                if (IsComposite(fieldType))
+                {
+                    // a ROW, ARRAY, MULTISET or MAP value is not Comparable, so it is compared element by element
+                    body.Add(Expression.Assign(c, GenerateCompositeComparison(fieldType, name,
+                        ClrEnumUtils.Convert(arg0, typeof(object)), ClrEnumUtils.Convert(arg1, typeof(object)))));
+                    body.Add(
+                        Expression.IfThen(
+                            Expression.NotEqual(c, Expression.Constant(0)),
+                            Expression.Return(end, descending ? Expression.Negate(c) : c)));
+                    continue;
+                }
+
                 // Calcite casts a non-primitive field to Comparable to select a Utilities overload. IKVM makes
                 // java.lang.Comparable a ghost interface of System.String that the CLR cannot cast to, so such
                 // a field is passed as object to JavaComparisons, which converts it in compiled C#
@@ -793,9 +871,6 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                     arg0 = ClrEnumUtils.Convert(arg0, typeof(object));
                     arg1 = ClrEnumUtils.Convert(arg1, typeof(object));
                 }
-
-                var descending = fieldCollation.getDirection() == RelFieldCollation.Direction.DESCENDING;
-                var name = compareMethodName(fieldCollation);
 
                 var arguments = fieldComparator == null
                     ? new[] { arg0, arg1 }

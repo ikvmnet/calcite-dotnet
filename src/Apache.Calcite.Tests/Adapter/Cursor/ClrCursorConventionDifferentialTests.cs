@@ -468,6 +468,103 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor.Tests
         }
 
         /// <summary>
+        /// A table with a ROW column, one of whose values holds a null field.
+        /// </summary>
+        /// <remarks>
+        /// A merge join on the ROW column must not match the value holding a null with itself.
+        /// </remarks>
+        sealed class PairsTable : AbstractTable, ScannableTable
+        {
+
+            static readonly object?[][] Rows =
+            [
+                [java.lang.Integer.valueOf(1), new object?[] { "x", java.lang.Integer.valueOf(1) }],
+                [java.lang.Integer.valueOf(2), new object?[] { "x", null }],
+                [java.lang.Integer.valueOf(3), new object?[] { "y", java.lang.Integer.valueOf(2) }],
+                [java.lang.Integer.valueOf(4), new object?[] { "x", java.lang.Integer.valueOf(1) }],
+            ];
+
+            /// <inheritdoc />
+            public override RelDataType getRowType(RelDataTypeFactory typeFactory)
+            {
+                var pair = typeFactory.builder()
+                    .add("A", typeFactory.createSqlType(SqlTypeName.VARCHAR))
+                    .add("B", typeFactory.createTypeWithNullability(typeFactory.createSqlType(SqlTypeName.INTEGER), true))
+                    .build();
+
+                return typeFactory.builder()
+                    .add("ID", typeFactory.createSqlType(SqlTypeName.INTEGER))
+                    .add("R", pair)
+                    .build();
+            }
+
+            /// <inheritdoc />
+            public org.apache.calcite.linq4j.Enumerable scan(DataContext root)
+            {
+                var list = new java.util.ArrayList();
+                foreach (var row in Rows)
+                    list.add(row);
+
+                return org.apache.calcite.linq4j.Linq4j.asEnumerable(list);
+            }
+
+        }
+
+        /// <summary>
+        /// A table with a GEOGRAPHY column that is not a <c>GeographyTable</c>.
+        /// </summary>
+        /// <remarks>
+        /// Calcite refuses to scan GEOGRAPHY values from any table but a <c>GeographyTable</c>, which declares
+        /// that it supplies them as <c>GeographyValue</c>s. The refusal comes before any row is read, so there
+        /// are none.
+        /// </remarks>
+        sealed class GeographyColumnTable : AbstractTable, ScannableTable
+        {
+
+            /// <inheritdoc />
+            public override RelDataType getRowType(RelDataTypeFactory typeFactory)
+            {
+                return typeFactory.builder()
+                    .add("ID", typeFactory.createSqlType(SqlTypeName.INTEGER))
+                    .add("G", typeFactory.createTypeWithNullability(typeFactory.createSqlType(SqlTypeName.GEOGRAPHY), true))
+                    .build();
+            }
+
+            /// <inheritdoc />
+            public org.apache.calcite.linq4j.Enumerable scan(DataContext root)
+            {
+                return org.apache.calcite.linq4j.Linq4j.emptyEnumerable();
+            }
+
+        }
+
+        /// <summary>
+        /// A <c>GeographyTable</c>, whose GEOGRAPHY column Calcite scans but will not join on.
+        /// </summary>
+        /// <remarks>
+        /// The join is refused when it is implemented, before any row is read, so there are none.
+        /// </remarks>
+        sealed class GeographiesTable : AbstractTable, GeographyTable
+        {
+
+            /// <inheritdoc />
+            public override RelDataType getRowType(RelDataTypeFactory typeFactory)
+            {
+                return typeFactory.builder()
+                    .add("ID", typeFactory.createSqlType(SqlTypeName.INTEGER))
+                    .add("G", typeFactory.createTypeWithNullability(typeFactory.createSqlType(SqlTypeName.GEOGRAPHY), true))
+                    .build();
+            }
+
+            /// <inheritdoc />
+            public org.apache.calcite.linq4j.Enumerable scan(DataContext root)
+            {
+                return org.apache.calcite.linq4j.Linq4j.emptyEnumerable();
+            }
+
+        }
+
+        /// <summary>
         /// Builds the schema every query here is planned against.
         /// </summary>
         /// <returns>A new root schema holding every table and function the suite's queries name.</returns>
@@ -484,6 +581,9 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor.Tests
             rootSchema.add("ANYS", new AnysTable());
             rootSchema.add("CASTS", new CastsTable());
             rootSchema.add("DOCS", new DocsTable());
+            rootSchema.add("PAIRS", new PairsTable());
+            rootSchema.add("GEOCOLUMN", new GeographyColumnTable());
+            rootSchema.add("GEOGRAPHIES", new GeographiesTable());
             rootSchema.add("FIB", org.apache.calcite.schema.impl.TableFunctionImpl.create(org.apache.calcite.util.Smalls.FIBONACCI_LIMIT_100_TABLE_METHOD));
 
             // A CUSTOM-format fixture, unlike every other table here. HrSchema's rows are instances of a Java
@@ -3039,6 +3139,383 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor.Tests
         [Fact]
         public void ShouldAgreeOnCastingJsonValueToADoubleWhicheverWayTheNumberIsWritten() =>
             Same("SELECT CAST(JSON_VALUE(\"V\", '$.c') AS DOUBLE) AS \"A\" FROM (VALUES ('{\"c\":-83.489548}'), ('{\"c\":0}')) AS \"T\"(\"V\")");
+
+        // ------------------------------------------------------------------ merge ANTI join over NULL keys
+        //
+        // Calcite's EnumerableJoinTest.testMergeJoinAntiWithSingleKeyAndNullValues: both inputs sorted on a
+        // nullable key, nulls last, and an anti join on it. A left row whose key is null matches nothing, so
+        // it is a result, and the merge join reads past it rather than stopping there.
+
+        static readonly RelOptRule[] RemoveTheHashJoins = [EnumerableRules.ENUMERABLE_JOIN_RULE, ClrCursorRules.ClrCursorJoinRule];
+
+        /// <summary>
+        /// A merge anti join keeps the left rows whose key is null.
+        /// </summary>
+        [Fact]
+        public void ShouldAgreeOnAMergeAntiJoinOverNullKeys() =>
+            SameRelThrough("ClrCursorMergeJoin", builder => builder
+                .scan("HR", "emps").@as("e1")
+                .sort(builder.field("commission"))
+                .scan("HR", "emps").@as("e2")
+                .filter(builder.equals(builder.field("deptno"), builder.literal(java.lang.Integer.valueOf(20))))
+                .sort(builder.field("commission"))
+                .antiJoin(builder.equals(builder.field(2, 0, "commission"), builder.field(2, 1, "commission")))
+                .project(builder.field("empid"))
+                .build(),
+                remove: RemoveTheHashJoins);
+
+        /// <summary>
+        /// A merge anti join whose right input is empty keeps every left row, the ones whose key is null
+        /// included.
+        /// </summary>
+        [Fact]
+        public void ShouldAgreeOnAMergeAntiJoinOverNullKeysAgainstNothing() =>
+            SameRelThrough("ClrCursorMergeJoin", builder => builder
+                .scan("HR", "emps").@as("e1")
+                .sort(builder.field("commission"))
+                .scan("HR", "emps").@as("e2")
+                .filter(builder.equals(builder.field("deptno"), builder.literal(java.lang.Integer.valueOf(-1))))
+                .sort(builder.field("commission"))
+                .antiJoin(builder.equals(builder.field(2, 0, "commission"), builder.field(2, 1, "commission")))
+                .project(builder.field("empid"))
+                .build(),
+                remove: RemoveTheHashJoins);
+
+        // ------------------------------------------------------------------ LEFT MARK hash join, one EQUALS key
+        //
+        // A hash mark join with one EQUALS key and some IS NOT DISTINCT FROM keys: a probe that finds no bucket
+        // is UNKNOWN only where a right row with the same null-safe keys has a null EQUALS key, not wherever
+        // any right row does. The rows are those of CALCITE-8011's tests, which Calcite checked against
+        // PostgreSQL.
+
+        /// <summary>
+        /// The right side has a null EQUALS key only under the null-safe key 1.
+        /// </summary>
+        [Fact]
+        public void ShouldAgreeOnAMarkHashJoinWhoseNullKeyIsUnderOneNullSafeKey() =>
+            SameRelThrough("ClrCursorHashJoin", builder => builder
+                .values(["ID", "SAL"],
+                    I(1), I(10),
+                    I(2), I(20),
+                    I(2), I(30),
+                    I(2), null,
+                    I(3), I(40))
+                .values(["ID2", "SAL2"],
+                    I(1), I(5),
+                    I(1), null,
+                    I(2), I(30))
+                .join(org.apache.calcite.rel.core.JoinRelType.LEFT_MARK, builder.and(
+                    builder.equals(builder.field(2, 0, "SAL"), builder.field(2, 1, "SAL2")),
+                    builder.isNotDistinctFrom(builder.field(2, 0, "ID"), builder.field(2, 1, "ID2"))))
+                .build());
+
+        /// <summary>
+        /// The null-safe key is itself null on both sides.
+        /// </summary>
+        [Fact]
+        public void ShouldAgreeOnAMarkHashJoinWhoseNullSafeKeyIsNull() =>
+            SameRelThrough("ClrCursorHashJoin", builder => builder
+                .values(["K", "X"],
+                    I(1), I(5),
+                    null, I(3),
+                    I(2), I(3))
+                .values(["K2", "V"],
+                    I(1), I(1),
+                    null, null,
+                    I(2), I(2))
+                .join(org.apache.calcite.rel.core.JoinRelType.LEFT_MARK, builder.and(
+                    builder.equals(builder.field(2, 0, "X"), builder.field(2, 1, "V")),
+                    builder.isNotDistinctFrom(builder.field(2, 0, "K"), builder.field(2, 1, "K2"))))
+                .build());
+
+        /// <summary>
+        /// Boxes an <see cref="int"/> as a Java <c>Integer</c>, as <c>RelBuilder.values</c> takes its literals.
+        /// </summary>
+        /// <param name="value">The value.</param>
+        /// <returns>The boxed value.</returns>
+        static java.lang.Integer I(int value) => java.lang.Integer.valueOf(value);
+
+        // ------------------------------------------------------------------ ROW, ARRAY and MAP sort keys
+        //
+        // A sort on several keys compares field by field, and a ROW, ARRAY, MULTISET or MAP value is not
+        // Comparable, so it is compared element by element.
+
+        [Fact]
+        public void ShouldAgreeOnSortingByAnArrayAndAnotherKey() =>
+            Same("SELECT \"A\", \"B\" FROM (VALUES (ARRAY[2, 1], 1), (ARRAY[1, 2], 2), (ARRAY[1, 2], 1), (ARRAY[1], 3)) AS t(\"A\", \"B\") ORDER BY \"A\", \"B\"");
+
+        [Fact]
+        public void ShouldAgreeOnSortingByANullableArrayDescendingAndAnotherKey() =>
+            Same("SELECT \"A\", \"B\" FROM (VALUES (ARRAY[2, 1], 1), (CAST(NULL AS INTEGER ARRAY), 2), (ARRAY[1, 2], 1), (ARRAY[1, 2], 0)) AS t(\"A\", \"B\") ORDER BY \"A\" DESC NULLS LAST, \"B\"");
+
+        // SQL cannot sort by a ROW, because the type flattener refuses it before either convention plans the
+        // query, so the plan is built
+        [Fact]
+        public void ShouldAgreeOnSortingByARowAndAnotherKey() =>
+            SameRel(builder => builder
+                .scan("SORTED")
+                .project(
+                    builder.call(org.apache.calcite.sql.fun.SqlStdOperatorTable.ROW, builder.field("K"), builder.literal("x")),
+                    builder.field("V"))
+                .sort(builder.desc(builder.field(0)), builder.field(1))
+                .build());
+
+        [Fact]
+        public void ShouldAgreeOnSortingByAMapAndAnotherKey() =>
+            Same("SELECT \"B\" FROM (VALUES (MAP['k', 2], 1), (MAP['k', 1], 2), (MAP['k', 1], 0)) AS t(\"M\", \"B\") ORDER BY \"M\", \"B\"");
+
+        // A merge join on a ROW key and a second key: ROW('x', NULL) does not match itself, as a hash join's
+        // null-aware key does not. The ROW key stays in the representation its row holds it in, as
+        // EnumUtils.convert leaves it. SQL flattens a ROW column into its fields before planning, so the plan
+        // is built. With the ROW as the only key, Calcite's merge join casts it to Comparable and fails.
+        [Fact]
+        public void ShouldAgreeOnAMergeJoinOnARowKey() =>
+            SameRelThrough("ClrCursorMergeJoin", builder => builder
+                .scan("PAIRS")
+                .project(builder.field("ID"), builder.alias(builder.literal(I(0)), "K"), builder.field("R"))
+                .scan("PAIRS")
+                .project(builder.field("ID"), builder.alias(builder.literal(I(0)), "K"), builder.field("R"))
+                .join(org.apache.calcite.rel.core.JoinRelType.INNER,
+                    builder.equals(builder.field(2, 0, "K"), builder.field(2, 1, "K")),
+                    builder.equals(builder.field(2, 0, "R"), builder.field(2, 1, "R")))
+                .project(builder.field(0), builder.field(3))
+                .sort(0, 1)
+                .build(),
+                remove: RemoveTheHashJoins);
+
+        // ------------------------------------------------------------------ GEOGRAPHY
+        //
+        // Calcite refuses GEOGRAPHY values it would have to scan, compare, hash or order itself. Both refusals
+        // come when the plan is implemented.
+
+        [Fact]
+        public void ShouldAgreeOnRefusingToScanGeographyFromATableThatIsNotAGeographyTable() =>
+            SameImplementFailure("SELECT \"ID\" FROM \"GEOCOLUMN\"", "Local GEOGRAPHY table scans are not supported");
+
+        [Fact]
+        public void ShouldAgreeOnScanningAGeographyTable() =>
+            Same("SELECT \"ID\" FROM \"GEOGRAPHIES\"");
+
+        [Fact]
+        public void ShouldAgreeOnRefusingAJoinOnAGeographyKey() =>
+            SameImplementFailure("SELECT a.\"ID\" FROM \"GEOGRAPHIES\" a JOIN \"GEOGRAPHIES\" b ON a.\"G\" = b.\"G\"", "Local GEOGRAPHY join keys are not supported");
+
+        // ------------------------------------------------------------------ the ADO.NET provider's preparation
+        //
+        // The provider prepares a statement through ClrPrepare, the counterpart of Calcite's Prepare.prepareSql,
+        // which leaves decorrelation to the program, after sub-queries are removed. These are CALCITE-7967's
+        // queries, over SALES and SORTED, run through the provider and through Calcite's JDBC driver.
+
+        const string PreparedModel =
+            "Model=inline:{\"version\":\"1.0\",\"defaultSchema\":\"adhoc\",\"schemas\":[{\"name\":\"adhoc\"}]};Schema=adhoc";
+
+        /// <summary>
+        /// Runs a query through the ADO.NET provider or through Calcite's JDBC driver, with <c>SALES</c> and
+        /// <c>SORTED</c> in the root schema, and returns its rows rendered as text.
+        /// </summary>
+        /// <param name="sql">The query.</param>
+        /// <param name="clr">Whether to run it through the ADO.NET provider, or through Calcite's JDBC
+        /// driver.</param>
+        /// <returns>The rows, each rendered as its fields' text joined with <c>|</c>.</returns>
+        static List<string> RunPrepared(string sql, bool clr)
+        {
+            static string Field(object? value) => value switch
+            {
+                null or DBNull => "<null>",
+                bool b => b ? "true" : "false",
+                _ => value.ToString() ?? "<null>",
+            };
+
+            var rows = new List<string>();
+
+            if (clr)
+            {
+                using var connection = new Apache.Calcite.Data.CalciteDataSourceBuilder(PreparedModel)
+                    .ConfigureRootSchema(root =>
+                    {
+                        root.add("SALES", new SalesTable());
+                        root.add("SORTED", new SortedTable());
+                    })
+                    .Build()
+                    .OpenConnection();
+                using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                using var reader = command.ExecuteReader();
+                while (reader.Read())
+                {
+                    var values = new object[reader.FieldCount];
+                    reader.GetValues(values);
+                    rows.Add(string.Join("|", values.Select(Field)));
+                }
+
+                return rows;
+            }
+
+            var jdbc = new org.apache.calcite.jdbc.Driver().connect("jdbc:calcite:", new java.util.Properties());
+            try
+            {
+                var root = ((org.apache.calcite.jdbc.CalciteConnection)jdbc.unwrap((java.lang.Class)typeof(org.apache.calcite.jdbc.CalciteConnection))).getRootSchema();
+                root.add("SALES", new SalesTable());
+                root.add("SORTED", new SortedTable());
+
+                var resultSet = jdbc.createStatement().executeQuery(sql);
+                var count = resultSet.getMetaData().getColumnCount();
+                while (resultSet.next())
+                {
+                    var values = new string[count];
+                    for (int i = 0; i < count; i++)
+                        values[i] = Field(resultSet.getObject(i + 1));
+                    rows.Add(string.Join("|", values));
+                }
+            }
+            finally
+            {
+                jdbc.close();
+            }
+
+            return rows;
+        }
+
+        /// <summary>
+        /// Requires that a query gives the same rows through the ADO.NET provider as through Calcite's JDBC
+        /// driver.
+        /// </summary>
+        /// <param name="sql">The query.</param>
+        static void SamePrepared(string sql)
+        {
+            var mine = RunPrepared(sql, true);
+            var calcite = RunPrepared(sql, false);
+
+            mine.Should().Equal(calcite, "'{0}' should give what Calcite's JDBC driver gives", sql);
+        }
+
+
+        /// <summary>
+        /// A program that records the plan it is handed and then stops the preparation.
+        /// </summary>
+        sealed class RecordingProgram : Program
+        {
+
+            /// <summary>
+            /// Gets the plan the program was handed, or <see langword="null"/> if it has not run.
+            /// </summary>
+            public string? Plan { get; private set; }
+
+            /// <inheritdoc />
+            public RelNode run(RelOptPlanner planner, RelNode rel, RelTraitSet requiredOutputTraits, java.util.List materializations, java.util.List lattices)
+            {
+                Plan = org.apache.calcite.plan.RelOptUtil.toString(rel);
+                throw new ProgramRecordedException();
+            }
+
+        }
+
+        /// <summary>
+        /// Thrown by <see cref="RecordingProgram"/> once it has recorded its plan.
+        /// </summary>
+        sealed class ProgramRecordedException : java.lang.RuntimeException
+        {
+
+        }
+
+        /// <summary>
+        /// A <c>Hook.PROGRAM</c> handler that replaces the program with a given one.
+        /// </summary>
+        /// <param name="program">The program the preparation is to run.</param>
+        sealed class ReplaceProgram(Program program) : java.util.function.Consumer
+        {
+
+            /// <inheritdoc />
+            public void accept(object holder)
+            {
+                ((org.apache.calcite.util.Holder)holder).set(program);
+            }
+
+            /// <inheritdoc />
+            public java.util.function.Consumer andThen(java.util.function.Consumer after)
+            {
+                throw new NotSupportedException();
+            }
+
+        }
+
+        /// <summary>
+        /// Prepares a query through the ADO.NET provider or through Calcite's JDBC driver, and returns the plan
+        /// the preparation hands its program.
+        /// </summary>
+        /// <param name="sql">The query.</param>
+        /// <param name="clr">Whether to prepare it through the ADO.NET provider, or through Calcite's JDBC
+        /// driver.</param>
+        /// <returns>The text of the logical plan the program received.</returns>
+        static string ProgramInput(string sql, bool clr)
+        {
+            var program = new RecordingProgram();
+            using (var hook = new HookHandle(org.apache.calcite.runtime.Hook.PROGRAM.addThread(new ReplaceProgram(program))))
+            {
+                try
+                {
+                    RunPrepared(sql, clr);
+                }
+                catch (Exception e) when (Innermost(e) is ProgramRecordedException)
+                {
+
+                }
+            }
+
+            return program.Plan ?? throw new InvalidOperationException("the program never ran");
+        }
+
+        /// <summary>
+        /// Returns the innermost cause of an exception, following both CLR inner exceptions and Java causes.
+        /// </summary>
+        /// <param name="e">The exception.</param>
+        /// <returns>The exception at the end of the chain.</returns>
+        static Exception Innermost(Exception e)
+        {
+            while (true)
+            {
+                var next = e.InnerException ?? (e as java.lang.Throwable)?.getCause();
+                if (next is null || ReferenceEquals(next, e))
+                    return e;
+
+                e = next;
+            }
+        }
+
+        /// <summary>
+        /// Closes a <c>Hook.Closeable</c> when disposed.
+        /// </summary>
+        /// <param name="closeable">The handle to close.</param>
+        sealed class HookHandle(org.apache.calcite.runtime.Hook.Closeable closeable) : IDisposable
+        {
+
+            /// <inheritdoc />
+            public void Dispose() => closeable.close();
+
+        }
+
+        // The provider's preparation hands its program the plan Calcite's does: flattened and trimmed, with its
+        // sub-queries and correlations still in it. The first query has a correlation and no sub-query, which
+        // is the plan a decorrelation before the program would change; SqlToRelConverter.decorrelate leaves a
+        // plan holding a sub-query alone, so the others reach the program the same either way.
+        [Theory]
+        [InlineData("SELECT d.REGION, x.M FROM (SELECT DISTINCT REGION FROM SALES) d, LATERAL (SELECT MAX(AMOUNT) AS M FROM SALES e WHERE e.REGION = d.REGION) x ORDER BY 1")]
+        [InlineData("SELECT d.REGION, x.M FROM (SELECT DISTINCT REGION FROM SALES) d, LATERAL (SELECT MAX(AMOUNT) AS M FROM SALES e WHERE e.REGION = d.REGION) x WHERE EXISTS (SELECT 1 FROM SALES e2 WHERE e2.REGION = d.REGION AND e2.AMOUNT > 25) ORDER BY 1")]
+        [InlineData("SELECT d.REGION, x.M, EXISTS (SELECT 1 FROM SALES e2 WHERE e2.REGION = d.REGION AND e2.AMOUNT > 25) AS RICH FROM (SELECT DISTINCT REGION FROM SALES) d, LATERAL (SELECT MAX(AMOUNT) AS M FROM SALES e WHERE e.REGION = d.REGION) x ORDER BY 1")]
+        [InlineData("SELECT d.REGION, x.M, b.V FROM (SELECT DISTINCT REGION FROM SALES) d CROSS JOIN LATERAL (SELECT MAX(AMOUNT) AS M FROM SALES e WHERE e.REGION = d.REGION) x LEFT JOIN SORTED b ON EXISTS (SELECT 1 FROM SALES e2 WHERE e2.REGION = d.REGION AND e2.AMOUNT > 25) ORDER BY 1, 3")]
+        [InlineData("SELECT d.REGION, x.M, x.V FROM (SELECT DISTINCT REGION FROM SALES) d, LATERAL (SELECT t.M, b.V FROM (SELECT MAX(AMOUNT) AS M FROM SALES e WHERE e.REGION = d.REGION) t LEFT JOIN SORTED b ON EXISTS (SELECT 1 FROM SALES e2 WHERE e2.AMOUNT = t.M AND e2.LABEL = 'D')) x ORDER BY 1, 3")]
+        public void ShouldHandTheProgramWhatCalciteHandsItWhenPrepared(string sql) =>
+            ProgramInput(sql, true).Should().Be(ProgramInput(sql, false), "'{0}' should reach the program as it does in Calcite", sql);
+
+        // a correlated sub-query in the filter of a LATERAL sub-query
+        [Fact]
+        public void ShouldAgreeOnASubQueryInTheFilterOfALateralSubQueryWhenPrepared() =>
+            SamePrepared("SELECT d.REGION, x.M FROM (SELECT DISTINCT REGION FROM SALES) d, LATERAL (SELECT t.M FROM (SELECT MAX(AMOUNT) AS M FROM SALES e WHERE e.REGION = d.REGION) t WHERE EXISTS (SELECT 1 FROM SALES e2 WHERE e2.AMOUNT = t.M AND e2.LABEL = 'D')) x ORDER BY 1");
+
+        // a correlated sub-query in the projection of a LATERAL sub-query
+        [Fact]
+        public void ShouldAgreeOnASubQueryInTheProjectionOfALateralSubQueryWhenPrepared() =>
+            SamePrepared("SELECT d.REGION, x.M, x.D FROM (SELECT DISTINCT REGION FROM SALES) d, LATERAL (SELECT t.M, EXISTS (SELECT 1 FROM SALES e2 WHERE e2.AMOUNT = t.M AND e2.LABEL = 'D') AS D FROM (SELECT MAX(AMOUNT) AS M FROM SALES e WHERE e.REGION = d.REGION) t) x ORDER BY 1");
 
     }
 

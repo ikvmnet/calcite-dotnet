@@ -198,6 +198,11 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
         /// <inheritdoc />
         public ClrCursorResult Implement(ClrCursorRelImplementor implementor, ClrCursorPrefer pref)
         {
+            // Calcite refuses a GEOGRAPHY row from a table that is not a GeographyTable when the scan is
+            // implemented, not when it is matched
+            if (org.apache.calcite.sql.type.SqlTypeUtil.containsGeography(getRowType()) && table.unwrap(typeof(org.apache.calcite.schema.GeographyTable)) == null)
+                throw new java.lang.UnsupportedOperationException("Local GEOGRAPHY table scans are not supported");
+
             var physType = ClrPhysTypeImpl.Of(implementor.TypeFactory, getRowType(), Format());
 
             var unwrapped = (Table)table.unwrap(typeof(Table));
@@ -217,6 +222,11 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
         /// <inheritdoc />
         public ClrCursorAsyncResult ImplementAsync(ClrCursorRelImplementor implementor, ClrCursorPrefer pref)
         {
+            // Calcite refuses a GEOGRAPHY row from a table that is not a GeographyTable when the scan is
+            // implemented, not when it is matched
+            if (org.apache.calcite.sql.type.SqlTypeUtil.containsGeography(getRowType()) && table.unwrap(typeof(org.apache.calcite.schema.GeographyTable)) == null)
+                throw new java.lang.UnsupportedOperationException("Local GEOGRAPHY table scans are not supported");
+
             var physType = ClrPhysTypeImpl.Of(implementor.TypeFactory, getRowType(), Format());
 
             var unwrapped = (Table)table.unwrap(typeof(Table));

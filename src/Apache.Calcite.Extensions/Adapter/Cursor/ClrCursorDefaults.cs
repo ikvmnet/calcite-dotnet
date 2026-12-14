@@ -3844,7 +3844,8 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
         /// <remarks>
         /// Mirrors <c>EnumerableDefaults.leftMarkHashJoin</c> and its two algorithms. A lookup that finds
         /// nothing cannot by itself tell FALSE from UNKNOWN. Where at most one key uses EQUALS, a probe that
-        /// finds no bucket is UNKNOWN if that key was ever null on the build side and FALSE otherwise. Where
+        /// finds no bucket is UNKNOWN if that key was null on a build row with the same IS NOT DISTINCT FROM
+        /// keys, and FALSE otherwise. Where
         /// several do, the equi-predicate is run against the rows whose key is null, since only it can say
         /// whether a comparison is unknown.
         ///
@@ -3872,10 +3873,12 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
             ArgumentNullException.ThrowIfNull(outer);
             ArgumentNullException.ThrowIfNull(inner);
 
-            // the build side: one bucket per key, plus the set of null-safe keys seen. A null key goes into
-            // the map under null rather than being dropped, because the rows behind it are what say UNKNOWN
+            // the build side: one bucket per key, the set of null-safe keys seen, and the set of null-safe keys
+            // of the rows whose key is null. A null key goes into the map under null rather than being
+            // dropped, because the rows behind it are what say UNKNOWN
             var lookup = new java.util.HashMap();
             var nullSafeKeys = new java.util.HashSet();
+            var nullSafeKeysOfNullKeyRows = new java.util.HashSet();
 
             try
             {
@@ -3888,7 +3891,12 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                     Bucket<TInner>(lookup, wrapped).Add(row);
 
                     if (innerNullSafeKeySelector != null)
-                        nullSafeKeys.add(JavaWrapped.Of(nullSafeComparer, JavaValues.From(innerNullSafeKeySelector(row))));
+                    {
+                        var nullSafeKey = JavaWrapped.Of(nullSafeComparer, JavaValues.From(innerNullSafeKeySelector(row)));
+                        nullSafeKeys.add(nullSafeKey);
+                        if (key == null)
+                            nullSafeKeysOfNullKeyRows.add(nullSafeKey);
+                    }
                 }
             }
             finally
@@ -3899,7 +3907,7 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
             return new LeftMarkHashJoinCursor<TSource, TInner, TKey, TNsKey, TResult>(
                 outer(), outerKeyNullAwareSelector, outerNullSafeKeySelector, atMostOneNotNullSafeKey,
                 resultSelector, comparer, nullSafeComparer, nonEquiPredicate, equiPredicate,
-                lookup, nullSafeKeys);
+                lookup, nullSafeKeys, nullSafeKeysOfNullKeyRows);
         }
 
         /// <summary>
@@ -3948,10 +3956,12 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
         {
             var innerCursor = await inner.ConfigureAwait(false);
 
-            // the build side: one bucket per key, plus the set of null-safe keys seen. A null key goes into
-            // the map under null rather than being dropped, because the rows behind it are what say UNKNOWN
+            // the build side: one bucket per key, the set of null-safe keys seen, and the set of null-safe keys
+            // of the rows whose key is null. A null key goes into the map under null rather than being
+            // dropped, because the rows behind it are what say UNKNOWN
             var lookup = new java.util.HashMap();
             var nullSafeKeys = new java.util.HashSet();
+            var nullSafeKeysOfNullKeyRows = new java.util.HashSet();
 
             try
             {
@@ -3964,7 +3974,12 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                     Bucket<TInner>(lookup, wrapped).Add(row);
 
                     if (innerNullSafeKeySelector != null)
-                        nullSafeKeys.add(JavaWrapped.Of(nullSafeComparer, JavaValues.From(innerNullSafeKeySelector(row))));
+                    {
+                        var nullSafeKey = JavaWrapped.Of(nullSafeComparer, JavaValues.From(innerNullSafeKeySelector(row)));
+                        nullSafeKeys.add(nullSafeKey);
+                        if (key == null)
+                            nullSafeKeysOfNullKeyRows.add(nullSafeKey);
+                    }
                 }
             }
             finally
@@ -3975,7 +3990,7 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
             return new LeftMarkHashJoinCursor<TSource, TInner, TKey, TNsKey, TResult>(
                 await outer(cancellationToken).ConfigureAwait(false), outerKeyNullAwareSelector, outerNullSafeKeySelector, atMostOneNotNullSafeKey,
                 resultSelector, comparer, nullSafeComparer, nonEquiPredicate, equiPredicate,
-                lookup, nullSafeKeys);
+                lookup, nullSafeKeys, nullSafeKeysOfNullKeyRows);
         }
 
         /// <summary>
@@ -4002,6 +4017,8 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
         /// <param name="lookup">The right rows bucketed by wrapped key, the rows with a null key under
         /// null.</param>
         /// <param name="nullSafeKeys">The wrapped IS NOT DISTINCT FROM keys the right side carries.</param>
+        /// <param name="nullSafeKeysOfNullKeyRows">The wrapped IS NOT DISTINCT FROM keys of the right rows whose
+        /// EQUALS key is null.</param>
         sealed class LeftMarkHashJoinCursor<TSource, TInner, TKey, TNsKey, TResult>(
             IClrCursor<TSource> outer,
             Func<TSource, TKey> outerKeyNullAwareSelector,
@@ -4013,7 +4030,8 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
             Func<TSource, TInner, java.lang.Boolean?>? nonEquiPredicate,
             Func<TSource, TInner, java.lang.Boolean?> equiPredicate,
             java.util.HashMap lookup,
-            java.util.HashSet nullSafeKeys) : ClrCursor<TResult>
+            java.util.HashSet nullSafeKeys,
+            java.util.HashSet nullSafeKeysOfNullKeyRows) : ClrCursor<TResult>
         {
 
             readonly bool buildSideIsEmpty = lookup.isEmpty();
@@ -4111,22 +4129,25 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                         }
                     }
                 }
+                else if (atMostOneNotNullSafeKey)
+                {
+                    // nothing hashed to this key: UNKNOWN if a right row with the same null-safe keys has a null
+                    // EQUALS key
+                    var hasNull = outerNullSafeKeySelector == null
+                        ? lookup.containsKey(null)
+                        : nullSafeKeysOfNullKeyRows.contains(JavaWrapped.Of(nullSafeComparer, JavaValues.From(outerNullSafeKeySelector(row))));
+                    if (hasNull)
+                        marker = null;
+                }
                 else if (lookup.get(null) is List<TInner> nulls)
                 {
                     // nothing hashed to this key, but the build side holds rows whose key is null
-                    if (atMostOneNotNullSafeKey)
+                    foreach (var other in nulls)
                     {
-                        marker = null;
-                    }
-                    else
-                    {
-                        foreach (var other in nulls)
+                        if (equiPredicate(row, other) == null)
                         {
-                            if (equiPredicate(row, other) == null)
-                            {
-                                marker = null;
-                                break;
-                            }
+                            marker = null;
+                            break;
                         }
                     }
                 }
@@ -5516,12 +5537,12 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                 }
             }
 
-            // true when the left input advanced onto a row with a non-null key; a LEFT join accepts any row,
-            // because every left row is a result. Inputs sort nulls last, so a null key ends the walk
-            bool LeftMoveNext() => outer.Read() && (isLeft || outerKeySelector(outer.Current) != null);
+            // true when the left input advanced onto a row with a non-null key; a LEFT or ANTI join accepts any
+            // row, because it processes every left row. Inputs sort nulls last, so a null key ends the walk
+            bool LeftMoveNext() => outer.Read() && (IsLeftOrAnti || outerKeySelector(outer.Current) != null);
 
             async ValueTask<bool> LeftMoveNextAsync(CancellationToken cancellationToken) =>
-                await outer.ReadAsync(cancellationToken).ConfigureAwait(false) && (isLeft || outerKeySelector(outer.Current) != null);
+                await outer.ReadAsync(cancellationToken).ConfigureAwait(false) && (IsLeftOrAnti || outerKeySelector(outer.Current) != null);
 
             bool RightMoveNext() => inner.Read() && innerKeySelector(inner.Current) != null;
 
@@ -5567,7 +5588,7 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                 {
                     left = outer.Current;
                     var leftKey2 = outerKeySelector(left);
-                    if (leftKey2 == null && isLeft == false)
+                    if (leftKey2 == null && IsLeftOrAnti == false)
                         break;
                     if (equality.Equals(leftKey, leftKey2) == false)
                         return true;
@@ -5587,7 +5608,7 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                 {
                     left = outer.Current;
                     var leftKey2 = outerKeySelector(left);
-                    if (leftKey2 == null && isLeft == false)
+                    if (leftKey2 == null && IsLeftOrAnti == false)
                         break;
                     if (equality.Equals(leftKey, leftKey2) == false)
                         return true;
@@ -5650,10 +5671,10 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
 
                     while (true)
                     {
-                        // the inputs are sorted with nulls last, so a null key means there is no more to match
+                        // the inputs are sorted with nulls last, so a null key means there are no more matches
                         if (leftKey == null || rightKey == null)
                         {
-                            if (isLeft || (isAnti && leftKey != null))
+                            if (IsLeftOrAnti)
                             {
                                 remainingLeft = true;
                                 return true;
@@ -5769,10 +5790,10 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
 
                     while (true)
                     {
-                        // the inputs are sorted with nulls last, so a null key means there is no more to match
+                        // the inputs are sorted with nulls last, so a null key means there are no more matches
                         if (leftKey == null || rightKey == null)
                         {
-                            if (isLeft || (isAnti && leftKey != null))
+                            if (IsLeftOrAnti)
                             {
                                 remainingLeft = true;
                                 return true;

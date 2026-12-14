@@ -387,9 +387,31 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
             return planner.getCostFactory().makeCost(d, 0, 0);
         }
 
+        /// <summary>
+        /// Returns a join key field converted to the Java class of the key type both sides share, as
+        /// <c>EnumUtils.convert</c> converts it.
+        /// </summary>
+        /// <param name="field">The key field, read from a row.</param>
+        /// <param name="keyClass">The Java class of the key type.</param>
+        /// <returns><paramref name="field"/> unchanged where <paramref name="keyClass"/> is a synthetic record
+        /// class, and otherwise converted to the CLR type it resolves to.</returns>
+        /// <remarks>
+        /// <c>Types.needTypeCast</c> asks for no cast to a <c>Types.RecordType</c>, the class a ROW type maps to,
+        /// so <c>EnumUtils.convert</c> leaves a ROW key in the representation its row holds it in.
+        /// </remarks>
+        static Expression ConvertKey(Expression field, java.lang.reflect.Type keyClass)
+        {
+            return keyClass is org.apache.calcite.linq4j.tree.Types.RecordType
+                ? field
+                : ClrEnumUtils.Convert(field, ClrTypes.Resolve(keyClass));
+        }
+
         /// <inheritdoc />
         public ClrCursorResult Implement(ClrCursorRelImplementor implementor, ClrCursorPrefer pref)
         {
+            // Calcite refuses GEOGRAPHY join keys when the join is implemented, not when it is matched
+            ClrEnumUtils.CheckGeographyJoinKeys(this);
+
             var typeFactory = implementor.TypeFactory;
             var leftResult = implementor.VisitChild(this, 0, (ClrCursorRel)getLeft(), pref);
             var rightResult = implementor.VisitChild(this, 1, (ClrCursorRel)getRight(), pref);
@@ -420,10 +442,10 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                 var rightType = ((RelDataTypeField)getRight().getRowType().getFieldList().get(rightIndex)).getType();
                 var keyType = typeFactory.leastRestrictive(com.google.common.collect.ImmutableList.of(leftType, rightType))
                     ?? throw new java.lang.NullPointerException($"leastRestrictive returns null for {leftType} and {rightType}");
-                var keyClass = ClrTypes.Resolve(typeFactory.getJavaClass(keyType));
+                var keyClass = typeFactory.getJavaClass(keyType);
 
-                leftExpressions.Add(ClrEnumUtils.Convert(leftResult.PhysType.FieldReference(left_, leftIndex), keyClass));
-                rightExpressions.Add(ClrEnumUtils.Convert(rightResult.PhysType.FieldReference(right_, rightIndex), keyClass));
+                leftExpressions.Add(ConvertKey(leftResult.PhysType.FieldReference(left_, leftIndex), keyClass));
+                rightExpressions.Add(ConvertKey(rightResult.PhysType.FieldReference(right_, rightIndex), keyClass));
             }
 
             var leftKeyPhysType = leftResult.PhysType.Project(joinInfo.leftKeys, JavaRowFormat.LIST);
@@ -475,6 +497,9 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
         /// <inheritdoc />
         public ClrCursorAsyncResult ImplementAsync(ClrCursorRelImplementor implementor, ClrCursorPrefer pref)
         {
+            // Calcite refuses GEOGRAPHY join keys when the join is implemented, not when it is matched
+            ClrEnumUtils.CheckGeographyJoinKeys(this);
+
             var typeFactory = implementor.TypeFactory;
             var leftResult = implementor.VisitChildAsync(this, 0, (ClrCursorRel)getLeft(), pref);
             var rightResult = implementor.VisitChildAsync(this, 1, (ClrCursorRel)getRight(), pref);
@@ -505,10 +530,10 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                 var rightType = ((RelDataTypeField)getRight().getRowType().getFieldList().get(rightIndex)).getType();
                 var keyType = typeFactory.leastRestrictive(com.google.common.collect.ImmutableList.of(leftType, rightType))
                     ?? throw new java.lang.NullPointerException($"leastRestrictive returns null for {leftType} and {rightType}");
-                var keyClass = ClrTypes.Resolve(typeFactory.getJavaClass(keyType));
+                var keyClass = typeFactory.getJavaClass(keyType);
 
-                leftExpressions.Add(ClrEnumUtils.Convert(leftResult.PhysType.FieldReference(left_, leftIndex), keyClass));
-                rightExpressions.Add(ClrEnumUtils.Convert(rightResult.PhysType.FieldReference(right_, rightIndex), keyClass));
+                leftExpressions.Add(ConvertKey(leftResult.PhysType.FieldReference(left_, leftIndex), keyClass));
+                rightExpressions.Add(ConvertKey(rightResult.PhysType.FieldReference(right_, rightIndex), keyClass));
             }
 
             var leftKeyPhysType = leftResult.PhysType.Project(joinInfo.leftKeys, JavaRowFormat.LIST);
