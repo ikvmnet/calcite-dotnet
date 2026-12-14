@@ -245,14 +245,14 @@ jobs:
       env:
         GITHUB_REPOS: https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    # --skip-duplicate makes pushing a version nuget.org already has a no-op.
-    # NUGET_USER is the nuget.org username, not an organization, that created the trusted publishing policy
+    # NUGET_USER is the nuget.org username, not an organization, that created the trusted publishing policy.
     - name: NuGet Login
       if: env.PUBLISH == 'true'
       id: NuGetLogin
       uses: NuGet/login@v1
       with:
         user: ${{ secrets.NUGET_USER }}
+    # --skip-duplicate makes pushing a version nuget.org already has a no-op.
     - name: Push NuGet
       if: env.PUBLISH == 'true'
       shell: pwsh
