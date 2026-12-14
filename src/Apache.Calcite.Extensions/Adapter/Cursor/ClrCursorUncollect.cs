@@ -152,10 +152,10 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
         /// the CLR does not force it. Calcite hands on the rows <c>SqlFunctions.flatUncollect</c> builds, and above
         /// six fields those cast every field to <c>Comparable</c> as it is read, so a collection passed through an
         /// uncollect cannot be read back, by a stacked uncollect or by any node above. That is an Apache Calcite
-        /// defect (TODO.md, "a collection passed through stacked <c>Uncollect</c>s cannot be read"), and it fails
-        /// every query reading two of a row's collections once they are merged into stacked pass-through
-        /// uncollects, as EF Core's primitive collections are. <c>ShouldPinCalcitesStackedUncollectDefect</c> fails
-        /// once Calcite is fixed, and this should go then. See <see cref="Runtime.UncollectRow"/>.
+        /// defect, CALCITE-8026, and it fails every query reading two of a row's collections once they are merged
+        /// into stacked pass-through uncollects, as EF Core's primitive collections are.
+        /// <c>ShouldPinCalcitesStackedUncollectDefect</c> fails once Calcite is fixed, and this should go then. See
+        /// <see cref="Runtime.UncollectRow"/>.
         /// </remarks>
         /// <param name="function">The expression of the function, typed <c>Function1</c>.</param>
         /// <returns>An expression of the re-wrapping function, typed <c>Function1</c>.</returns>

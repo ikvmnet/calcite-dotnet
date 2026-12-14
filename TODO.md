@@ -582,37 +582,3 @@ What Calcite's `QueryableTable` is for, and what a counterpart would have to dec
   `QueryableTable` whose element type is `Object[]` yields the values themselves, which an
   `IEnumerable<object[]>` cannot. A counterpart has to say what a declared type means for one column, for
   `object`, and for a class (Calcite's CUSTOM format, which Calcite cannot compile for a root record).
-
-## Report to Calcite: `EnumerableUncollect` cannot implement `UNNEST` over an `ANY` column — *small, not yet filed*
-
-`Uncollect.deriveUncollectRowType` and `SqlUnnestOperator.inferReturnType` both accept a single column of
-type `ANY`: the row type is one nullable `ANY` column, plus `ORDINALITY` when asked for (CALCITE-7776). So
-the validator and planner accept `SELECT … FROM t, UNNEST(t.anyColumn)`, and the plan fails when it is
-implemented: `EnumerableUncollect.implement` calls `NonNullableAccessors.getComponentTypeOrThrow` on the
-field, which throws `NullPointerException: componentType is null for ANY`. The runtime half already
-copes, since `SqlFunctions.flatProduct` reads a `SCALAR` input as a `java.util.List` and a null as an empty
-one, so the fix is most likely a `SCALAR` branch for `ANY` in `implement`.
-
-`ClrCursorUncollect` follows Calcite and fails the same way;
-`ClrCursorConventionDifferentialTests.ShouldFailToUncollectAnAnyColumn` and its two neighbours check that it
-does. Once Calcite runs these queries, those tests fail and should compare rows instead. A provider whose
-values arrive as `ANY`, such as a document store's arrays, cannot `UNNEST` them in process until then.
-
-## Report to Calcite: a collection passed through stacked `Uncollect`s cannot be read — *small, not yet filed*
-
-`CorrelateUncollectMergeRule` (`CoreRules.CORRELATE_UNCOLLECT_MERGE`, which `TopDownGeneralDecorrelator`
-applies itself) turns two `UNNEST`s of one row's arrays into stacked pass-through `Uncollect`s, so the upper one
-reads its collection from a row the lower one built. `SqlFunctions.flatUncollectRows` builds each output row as
-`(FlatLists.ComparableList) FlatLists.of(Arrays.asList(out))`, and above six fields that is a
-`FlatLists.ComparableListImpl`, whose `get` casts every field to `Comparable`. A collection is not one, so the
-upper `Uncollect`'s `rowToList(row).get(collectionIndex)`, or anything above reading the field, throws
-`ClassCastException: ArrayList cannot be cast to Comparable`. Measured in plain Java over `jdbc:calcite:` with the
-rule added: three input fields and seven, on the 2026-11-09 and 2026-11-13 snapshots; without the rule the same
-query plans as a `Correlate` and answers correctly. EF Core reads every primitive-collection column with one
-`LEFT JOIN UNNEST(...) WITH ORDINALITY`, so selecting two of them hits this.
-
-**`ClrCursorUncollect` diverges here**, against the porting rule, because the defect fails every such query:
-`Runtime.UncollectRow.Rewrap` hands each row on as an `UncollectRow`, which reads its fields without a cast.
-`ClrCursorConventionDifferentialTests.ShouldPassArraysThroughStackedUncollects` checks the rows, and
-`ShouldPinCalcitesStackedUncollectDefect` checks that `EnumerableConvention` still throws. Once Calcite reads its
-own rows, that test fails, and the re-wrapping should go.

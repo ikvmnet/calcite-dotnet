@@ -10,9 +10,10 @@ namespace Apache.Calcite.Extensions.Runtime
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Works around an Apache Calcite defect rather than porting Calcite. <c>SqlFunctions.flatUncollectRows</c>
-    /// builds each output row with <c>FlatLists.of(List)</c>, which above six fields is a
-    /// <c>FlatLists.ComparableListImpl</c>, and that class's <c>get</c> casts every field to <c>Comparable</c>.
+    /// Works around an Apache Calcite defect, CALCITE-8026, rather than porting Calcite.
+    /// <c>SqlFunctions.flatUncollectRows</c> builds each output row with <c>FlatLists.of(List)</c>, which above six
+    /// fields is a <c>FlatLists.ComparableListImpl</c>, and that class's <c>get</c> casts every field to
+    /// <c>Comparable</c>.
     /// A pass-through field holding a collection is not one, so reading it throws: a stacked uncollect reading
     /// its collection field (<c>flatUncollectRows</c>, <c>inputRow.get(collectionIndex)</c>), and any node
     /// above reading the field. <c>EnumerableConvention</c> fails the same way once

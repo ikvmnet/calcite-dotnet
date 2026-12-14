@@ -2817,8 +2817,8 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor.Tests
         }
 
         /// <summary>
-        /// Pins the Apache Calcite defect <c>UncollectRow</c> works around: once this stops throwing, Calcite reads
-        /// its own uncollect rows, and <c>ClrCursorUncollect</c> should hand on Calcite's rows again.
+        /// Pins the Apache Calcite defect <c>UncollectRow</c> works around, CALCITE-8026: once this stops throwing,
+        /// Calcite reads its own uncollect rows, and <c>ClrCursorUncollect</c> should hand on Calcite's rows again.
         /// </summary>
         [Theory]
         [InlineData(NarrowStackedUnnest)]
