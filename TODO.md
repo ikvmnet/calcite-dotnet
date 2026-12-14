@@ -531,29 +531,17 @@ than Java.
 
 ## Decide whether to turn on 1.43's top-down decorrelator
 
-A correlated `EXISTS` whose inner relation contains an `UNNEST` does not decorrelate — issue 125.
-`RelDecorrelator` rewrites the correlate into a join and leaves the correlation live inside the right
-input, so the implementor is handed `Calc($cor1.ID) / NestedLoopJoin(condition=true) / [scan,
-Aggregate/Calc($cor1)]` and nothing binds `$cor1`; a join does not bind a correlation variable, only a
-`Correlate` does. Both conventions throw alike, which
-`ShouldAgreeOnFailingACorrelatedExistsOverAnUncollect` holds, and with `forceDecorrelate=false` the
-correlate survives and the statement answers correctly, so the plan the decorrelator produces is
-malformed and the plan it leaves alone is not.
-
 `Programs.DecorrelateProgram` chooses between `RelDecorrelator` and `TopDownGeneralDecorrelator` on
-`topDownGeneralDecorrelationEnabled`, and the top-down one answers this statement correctly *with*
-decorrelation — measured, `OK [1]` where the default throws. `RelDecorrelator` itself is unchanged in
-the parts at fault: 288 lines differ between 1.42 and 1.43 and none of them touch
-`removeCorrelationViaRule`, its three rules, or the bail-outs. The property is 1.43 only.
+`topDownGeneralDecorrelationEnabled`. It is off by default, as it is in Calcite.
+`CalciteConnectionStringBuilder.TopDownGeneralDecorrelationEnabled` and
+`CalciteConnectionProperties.TopDownGeneralDecorrelationEnabled` write the property Calcite reads, and nothing
+else in this project reads it: the pipeline skips its own decorrelation where the property is set.
 
-**That lever is reachable now.** `CalciteConnectionStringBuilder.TopDownGeneralDecorrelationEnabled` and
-`CalciteConnectionProperties.TopDownGeneralDecorrelationEnabled` write the property Calcite reads, and
-nothing else in this project reads it: the choice is `Programs.DecorrelateProgram`'s, out of the connection
-config, and the pipeline already skips its own decorrelation where the property is set.
-`ShouldRunACorrelatedExistsOverAnUncollectWithTopDownDecorrelation` holds the statement through the prepare
-pipeline and `Should_execute_a_correlated_exists_over_an_uncollect_with_top_down_decorrelation` through the
-connection string. Turning it on *by default* is still a decision not taken — it is a different algorithm
-over every statement, not a fix aimed at this one.
+A correlated `EXISTS` whose inner relation contains an `UNNEST` (issue 125) answers under both, because
+`RelDecorrelator` merges a correlate over an uncollect into a pass-through uncollect before it decorrelates
+(`ShouldAgreeOnACorrelatedExistsOverAnUncollect`, `ShouldRunACorrelatedExistsOverAnUncollectWithTopDownDecorrelation`).
+Turning the top-down one on *by default* is a different algorithm over every statement, and is a decision
+not taken.
 
 ## `collations(JdbcToEnumerableConverter)` has no counterpart for the adapter's converters — *small*
 
@@ -609,3 +597,22 @@ one, so the fix is most likely a `SCALAR` branch for `ANY` in `implement`.
 `ClrCursorConventionDifferentialTests.ShouldFailToUncollectAnAnyColumn` and its two neighbours check that it
 does. Once Calcite runs these queries, those tests fail and should compare rows instead. A provider whose
 values arrive as `ANY`, such as a document store's arrays, cannot `UNNEST` them in process until then.
+
+## Report to Calcite: a collection passed through stacked `Uncollect`s cannot be read — *small, not yet filed*
+
+`CorrelateUncollectMergeRule` (`CoreRules.CORRELATE_UNCOLLECT_MERGE`, which `TopDownGeneralDecorrelator`
+applies itself) turns two `UNNEST`s of one row's arrays into stacked pass-through `Uncollect`s, so the upper one
+reads its collection from a row the lower one built. `SqlFunctions.flatUncollectRows` builds each output row as
+`(FlatLists.ComparableList) FlatLists.of(Arrays.asList(out))`, and above six fields that is a
+`FlatLists.ComparableListImpl`, whose `get` casts every field to `Comparable`. A collection is not one, so the
+upper `Uncollect`'s `rowToList(row).get(collectionIndex)`, or anything above reading the field, throws
+`ClassCastException: ArrayList cannot be cast to Comparable`. Measured in plain Java over `jdbc:calcite:` with the
+rule added: three input fields and seven, on the 2026-11-09 and 2026-11-13 snapshots; without the rule the same
+query plans as a `Correlate` and answers correctly. EF Core reads every primitive-collection column with one
+`LEFT JOIN UNNEST(...) WITH ORDINALITY`, so selecting two of them hits this.
+
+**`ClrCursorUncollect` diverges here**, against the porting rule, because the defect fails every such query:
+`Runtime.UncollectRow.Rewrap` hands each row on as an `UncollectRow`, which reads its fields without a cast.
+`ClrCursorConventionDifferentialTests.ShouldPassArraysThroughStackedUncollects` checks the rows, and
+`ShouldPinCalcitesStackedUncollectDefect` checks that `EnumerableConvention` still throws. Once Calcite reads its
+own rows, that test fails, and the re-wrapping should go.

@@ -455,22 +455,23 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor.Tests
         /// A correlate survives the shipped program, which runs Calcite's decorrelation.
         /// </summary>
         /// <remarks>
-        /// Decorrelation turns a scalar sub-query or an EXISTS into a join, but cannot decorrelate an UNNEST over
-        /// a correlation variable, so this shape keeps its correlate. The test checks the plan as well as the
-        /// rows, because the rows do not show which plan produced them.
+        /// Decorrelation turns a scalar sub-query or an EXISTS into a join, and merges a correlate over a bare
+        /// UNNEST of a correlation variable into an uncollect that passes the outer row through. It cannot
+        /// decorrelate an UNNEST under a filter that reads the outer row, so this shape keeps its correlate. The
+        /// test checks the plan as well as the rows, because the rows do not show which plan produced them.
         /// </remarks>
         [Fact]
         public void ShouldCorrelateThroughTheShippedProgram()
         {
-            const string sql = "SELECT t.\"x\", u.\"y\" FROM (VALUES (1, ARRAY[10,20]), (2, ARRAY[30])) AS t(\"x\", \"xs\"), UNNEST(t.\"xs\") AS u(\"y\")";
+            const string sql = "SELECT t.\"x\", u.\"y\" FROM (VALUES (1, ARRAY[10,20]), (2, ARRAY[30])) AS t(\"x\", \"xs\"), LATERAL (SELECT v.\"y\" FROM UNNEST(t.\"xs\") AS v(\"y\") WHERE v.\"y\" > t.\"x\" * 10) AS u";
 
             var (physical, _) = Plan(sql);
-            RelOptUtil.toString(physical).Should().Contain("Correlate", "the decorrelation cannot take an UNNEST of a correlation variable apart");
+            RelOptUtil.toString(physical).Should().Contain("Correlate", "the decorrelation cannot take a filtered UNNEST of a correlation variable apart");
 
             var rows = Run(sql);
 
-            rows.Should().HaveCount(3);
-            rows.Select(r => string.Join("|", r.Select(v => v?.ToString()))).Should().Equal("1|10", "1|20", "2|30");
+            rows.Should().HaveCount(2);
+            rows.Select(r => string.Join("|", r.Select(v => v?.ToString()))).Should().Equal("1|20", "2|30");
         }
 
         /// <summary>

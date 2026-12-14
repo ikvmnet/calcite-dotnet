@@ -77,6 +77,13 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
         }
 
         /// <inheritdoc />
+        /// <remarks>As <c>EnumerableAsofJoin</c> overrides it since CALCITE-7988.</remarks>
+        public override AsofJoin copy(RelTraitSet traitSet, RexNode condition, RexNode matchCondition, RelNode left, RelNode right)
+        {
+            return new ClrCursorAsofJoin(getCluster(), traitSet, left, right, condition, matchCondition, getVariablesSet(), joinType);
+        }
+
+        /// <inheritdoc />
         public override Join copy(RelTraitSet traitSet, java.util.List inputs)
         {
             return new ClrCursorAsofJoin(

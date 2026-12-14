@@ -290,42 +290,31 @@ namespace Apache.Calcite.Extensions.Prepare.Tests
         }
 
         /// <summary>
-        /// Both pipelines fail a correlated <c>EXISTS</c> whose inner relation contains an <c>UNNEST</c>,
-        /// because <c>RelDecorrelator</c> produces a malformed plan.
+        /// Both pipelines answer a correlated <c>EXISTS</c> whose inner relation contains an <c>UNNEST</c>, and
+        /// agree.
         /// </summary>
         /// <remarks>
-        /// <c>RelDecorrelator</c> rewrites the correlate into a join and leaves the correlation variable in
-        /// the right input, where nothing binds it:
-        /// <c>Calc($cor1.ID) / NestedLoopJoin(condition=true) / [scan, Aggregate/Calc($cor1)]</c>. Only a
-        /// <c>Correlate</c> binds a correlation variable.
+        /// <c>RelDecorrelator</c> merges a <c>Correlate</c> over an <c>Uncollect</c> into an <c>Uncollect</c>
+        /// that passes its input's fields through before it decorrelates, so the inner relation reaches the
+        /// decorrelation without a correlate and the variable is bound. Without that merge it rewrote the
+        /// correlate into a join that left the variable unbound, and both pipelines failed.
         ///
-        /// <para>Calcite fails on the same plan, and this reproduces that; the test asserts both sides so that
-        /// an upstream fix shows up here. Only the report differs.
-        /// <c>EnumerableRelImplementor.getCorrelVariableGetter</c> guards with an <c>assert</c>, which is off at
-        /// run time, so Calcite throws a <c>NullPointerException</c> that <c>implementRoot</c> attaches with
-        /// <c>addSuppressed</c> rather than as a cause. This convention raises the message the assertion
-        /// carries.</para>
-        ///
-        /// <para>The statement runs without decorrelation
+        /// <para>The statement also runs without decorrelation
         /// (<see cref="ShouldRunACorrelatedExistsOverAnUncollectWithoutDecorrelation"/>) and with the top-down
         /// decorrelator (<see cref="ShouldRunACorrelatedExistsOverAnUncollectWithTopDownDecorrelation"/>).</para>
         /// </remarks>
         [Fact]
-        public void ShouldAgreeOnFailingACorrelatedExistsOverAnUncollect()
+        public void ShouldAgreeOnACorrelatedExistsOverAnUncollect()
         {
-            var theirs = () => RunCalcite(CorrelatedExistsOverAnUncollect);
-            theirs.Should().Throw<java.lang.IllegalStateException>(
-                "Calcite implements this plan; if it has been fixed upstream, follow it");
+            var calcite = RunCalcite(CorrelatedExistsOverAnUncollect);
+            var clr = RunClr(CorrelatedExistsOverAnUncollect);
 
-            var mine = Assert.ThrowsAny<java.lang.IllegalStateException>(
-                () => RunClr(CorrelatedExistsOverAnUncollect));
-
-            string.Join(" <- ", Chain(mine)).Should().Contain("Correlation variable",
-                "the reason is the unbound variable, and unlike Calcite's we say so");
+            calcite.Should().Equal(["1"]);
+            clr.Should().Equal(calcite);
         }
 
         /// <summary>
-        /// The statement of <see cref="ShouldAgreeOnFailingACorrelatedExistsOverAnUncollect"/> runs correctly
+        /// The statement of <see cref="ShouldAgreeOnACorrelatedExistsOverAnUncollect"/> runs correctly
         /// with decorrelation turned off.
         /// </summary>
         /// <remarks>
@@ -351,6 +340,51 @@ namespace Apache.Calcite.Extensions.Prepare.Tests
         public void ShouldRunACorrelatedExistsOverAnUncollectWithTopDownDecorrelation()
         {
             RunClrWithTopDownDecorrelation(CorrelatedExistsOverAnUncollect).Should().Equal(["1"]);
+        }
+
+        /// <summary>
+        /// Two <c>UNNEST</c>s of one row's arrays under a sort, the shape EF Core gives a query selecting two
+        /// primitive collections, ordered and paged.
+        /// </summary>
+        const string StackedUnnestUnderASort =
+            "SELECT t.A, t.X, t.Y, u.V, w.V2 FROM (VALUES (1, 2, 3, ARRAY['a', 'b'], ARRAY['c'])) AS t(A, B, C, X, Y) " +
+            "LEFT JOIN UNNEST(t.X) AS u(V) ON TRUE " +
+            "LEFT JOIN UNNEST(t.Y) AS w(V2) ON TRUE " +
+            "ORDER BY u.V FETCH FIRST 5 ROWS ONLY";
+
+        /// <summary>
+        /// A signature's cursor style is the shape of the rows its plan produces, as Calcite takes the bindable's
+        /// element type from the root's physical type: a root handing on <c>LIST</c> rows, as a sort over
+        /// pass-through uncollects does, is read as <c>LIST</c>, not as the <c>ARRAY</c> the pipeline preferred.
+        /// </summary>
+        /// <param name="topDown">Whether to prepare with the top-down general decorrelator, which merges the
+        /// uncollects into the correlates.</param>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ShouldReadRowsInTheShapeTheRootProduces(bool topDown)
+        {
+            var rows = ClrPrepareFixture.WithContext(StackedUnnestUnderASort, (context, _) =>
+            {
+                var signature = new ClrPrepareImpl().PrepareSql(context, IClrPrepare.Query.Of(StackedUnnestUnderASort), typeof(object[]), -1);
+                var style = signature.CursorFactory.style;
+
+                var rows = new List<string>();
+                foreach (var row in signature.Bind(context.getDataContext()))
+                {
+                    if (style == org.apache.calcite.avatica.Meta.Style.ARRAY)
+                        row.Should().BeOfType<object[]>("a {0} cursor reads each row as an array", style);
+                    else
+                        row.Should().BeAssignableTo<java.util.List>("a {0} cursor reads each row as a list", style);
+
+                    rows.Add(Render(row is java.util.List list ? list.toArray() : row));
+                }
+
+                return rows;
+            },
+            p => p.setProperty(CalciteConnectionProperty.TOPDOWN_GENERAL_DECORRELATION_ENABLED.camelName(), topDown ? "true" : "false"));
+
+            rows.Should().Equal("1|[a, b]|[c]|a|c", "1|[a, b]|[c]|b|c");
         }
 
     }

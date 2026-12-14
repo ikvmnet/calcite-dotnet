@@ -356,15 +356,7 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                 Root,
                 CancellationToken);
 
-            return new ClrCursorFactory(open, openAsync, ElementType(rootRel, prefer));
-        }
-
-        /// <summary>
-        /// Returns the CLR type of the plan's Java row type under the given preference.
-        /// </summary>
-        Type ElementType(ClrCursorRel rel, ClrCursorPrefer prefer)
-        {
-            return ClrTypes.Resolve(ClrPhysTypeImpl.Of(TypeFactory, rel.getRowType(), prefer.PreferArray()).JavaRowType);
+            return new ClrCursorFactory(open, openAsync, ClrTypes.Resolve(pulled.PhysType.JavaRowType));
         }
 
         /// <summary>
