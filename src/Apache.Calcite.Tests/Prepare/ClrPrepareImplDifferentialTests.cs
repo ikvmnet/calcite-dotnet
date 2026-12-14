@@ -353,6 +353,51 @@ namespace Apache.Calcite.Extensions.Prepare.Tests
             RunClrWithTopDownDecorrelation(CorrelatedExistsOverAnUncollect).Should().Equal(["1"]);
         }
 
+        /// <summary>
+        /// Two <c>UNNEST</c>s of one row's arrays under a sort, the shape EF Core gives a query selecting two
+        /// primitive collections, ordered and paged.
+        /// </summary>
+        const string StackedUnnestUnderASort =
+            "SELECT t.A, t.X, t.Y, u.V, w.V2 FROM (VALUES (1, 2, 3, ARRAY['a', 'b'], ARRAY['c'])) AS t(A, B, C, X, Y) " +
+            "LEFT JOIN UNNEST(t.X) AS u(V) ON TRUE " +
+            "LEFT JOIN UNNEST(t.Y) AS w(V2) ON TRUE " +
+            "ORDER BY u.V FETCH FIRST 5 ROWS ONLY";
+
+        /// <summary>
+        /// A signature's cursor style is the shape of the rows its plan produces, as Calcite takes the bindable's
+        /// element type from the root's physical type: a root handing on <c>LIST</c> rows, as a sort over
+        /// pass-through uncollects does, is read as <c>LIST</c>, not as the <c>ARRAY</c> the pipeline preferred.
+        /// </summary>
+        /// <param name="topDown">Whether to prepare with the top-down general decorrelator, which merges the
+        /// uncollects into the correlates.</param>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ShouldReadRowsInTheShapeTheRootProduces(bool topDown)
+        {
+            var rows = ClrPrepareFixture.WithContext(StackedUnnestUnderASort, (context, _) =>
+            {
+                var signature = new ClrPrepareImpl().PrepareSql(context, IClrPrepare.Query.Of(StackedUnnestUnderASort), typeof(object[]), -1);
+                var style = signature.CursorFactory.style;
+
+                var rows = new List<string>();
+                foreach (var row in signature.Bind(context.getDataContext()))
+                {
+                    if (style == org.apache.calcite.avatica.Meta.Style.ARRAY)
+                        row.Should().BeOfType<object[]>("a {0} cursor reads each row as an array", style);
+                    else
+                        row.Should().BeAssignableTo<java.util.List>("a {0} cursor reads each row as a list", style);
+
+                    rows.Add(Render(row is java.util.List list ? list.toArray() : row));
+                }
+
+                return rows;
+            },
+            p => p.setProperty(CalciteConnectionProperty.TOPDOWN_GENERAL_DECORRELATION_ENABLED.camelName(), topDown ? "true" : "false"));
+
+            rows.Should().Equal("1|[a, b]|[c]|a|c", "1|[a, b]|[c]|b|c");
+        }
+
     }
 
 }

@@ -127,7 +127,7 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                 Expression.Call(null,
                     ClrCursorBuiltInMethod.SelectMany.MakeGenericMethod(result.PhysType.RowType, physType.RowType),
                     result.Expression,
-                    ClrEnumUtils.Convert(implementor.Translator.Translate(UncollectFunction()), typeof(org.apache.calcite.linq4j.function.Function1))));
+                    Rewrapped(ClrEnumUtils.Convert(implementor.Translator.Translate(UncollectFunction()), typeof(org.apache.calcite.linq4j.function.Function1)))));
         }
 
         /// <inheritdoc />
@@ -140,8 +140,34 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
             return implementor.ResultAsync(physType,
                 ClrCursorBuiltInMethod.CallAsync(implementor, ClrCursorBuiltInMethod.SelectManyAsync.MakeGenericMethod(result.PhysType.RowType, physType.RowType),
                     result.Expression,
-                    ClrEnumUtils.Convert(implementor.Translator.Translate(UncollectFunction()), typeof(org.apache.calcite.linq4j.function.Function1))));
+                    Rewrapped(ClrEnumUtils.Convert(implementor.Translator.Translate(UncollectFunction()), typeof(org.apache.calcite.linq4j.function.Function1)))));
         }
+
+        /// <summary>
+        /// Returns a call re-wrapping each output row of an uncollect's function as an
+        /// <see cref="Runtime.UncollectRow"/>.
+        /// </summary>
+        /// <remarks>
+        /// A deliberate divergence from <c>EnumerableUncollect</c>, and an exception to reproducing Calcite's defects:
+        /// the CLR does not force it. Calcite hands on the rows <c>SqlFunctions.flatUncollect</c> builds, and above
+        /// six fields those cast every field to <c>Comparable</c> as it is read, so a collection passed through an
+        /// uncollect cannot be read back, by a stacked uncollect or by any node above. That is an Apache Calcite
+        /// defect (TODO.md, "a collection passed through stacked <c>Uncollect</c>s cannot be read"), and it fails
+        /// every query reading two of a row's collections once they are merged into stacked pass-through
+        /// uncollects, as EF Core's primitive collections are. <c>ShouldPinCalcitesStackedUncollectDefect</c> fails
+        /// once Calcite is fixed, and this should go then. See <see cref="Runtime.UncollectRow"/>.
+        /// </remarks>
+        /// <param name="function">The expression of the function, typed <c>Function1</c>.</param>
+        /// <returns>An expression of the re-wrapping function, typed <c>Function1</c>.</returns>
+        static Expression Rewrapped(Expression function)
+        {
+            return Expression.Call(null, RewrapMethod, function);
+        }
+
+        /// <summary>
+        /// <see cref="Runtime.UncollectRow.Rewrap"/>, which <see cref="Rewrapped"/> calls.
+        /// </summary>
+        static readonly System.Reflection.MethodInfo RewrapMethod = typeof(Runtime.UncollectRow).GetMethod(nameof(Runtime.UncollectRow.Rewrap))!;
 
         /// <summary>
         /// Returns the call to <c>SqlFunctions.flatUncollect</c> that maps an input row to its output rows, built

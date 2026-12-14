@@ -2683,6 +2683,63 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor.Tests
 
         static readonly RelOptRule[] TheirUncollect = [EnumerableRules.ENUMERABLE_UNCOLLECT_RULE];
 
+        // Two UNNESTs of one row's arrays, which CORRELATE_UNCOLLECT_MERGE merges into stacked pass-through
+        // uncollects (Calcite's planning here applies it on its own), so the upper one reads its collection from a
+        // row the lower one built and the arrays pass through both. Calcite's uncollect rows cast every field to
+        // Comparable as it is read, so EnumerableConvention throws on that plan: an Apache Calcite defect, pinned
+        // below. ClrCursorUncollect diverges to read them, and its rows are checked against the ones Calcite
+        // gives without the merge (a Correlate over collection-only uncollects, run through jdbc:calcite:).
+        // FlatLists builds flat lists up to six fields and casting ones above, so the narrow query fails only where
+        // its seven-field output is read, and the wide one inside the upper uncollect, reading the lower's row.
+
+        static readonly RelOptRule[] UncollectMerge = [org.apache.calcite.rel.rules.CoreRules.CORRELATE_UNCOLLECT_MERGE];
+
+        const string NarrowStackedUnnest =
+            "SELECT * FROM (VALUES (1, ARRAY['a', 'b'], ARRAY['c'])) AS t(\"A\", \"X\", \"Y\") " +
+            "LEFT JOIN UNNEST(t.\"X\") WITH ORDINALITY AS u(\"V\", \"O\") ON TRUE " +
+            "LEFT JOIN UNNEST(t.\"Y\") WITH ORDINALITY AS w(\"V2\", \"O2\") ON TRUE";
+
+        const string WideStackedUnnest =
+            "SELECT * FROM (VALUES (1, 2, 3, 4, 5, ARRAY['a', 'b'], ARRAY['c'])) AS t(\"A\", \"B\", \"C\", \"D\", \"E\", \"X\", \"Y\") " +
+            "LEFT JOIN UNNEST(t.\"X\") WITH ORDINALITY AS u(\"V\", \"O\") ON TRUE " +
+            "LEFT JOIN UNNEST(t.\"Y\") WITH ORDINALITY AS w(\"V2\", \"O2\") ON TRUE";
+
+        [Theory]
+        [InlineData(NarrowStackedUnnest, "[1, [a, b], [c], a, 1, c, 1]", "[1, [a, b], [c], b, 2, c, 1]")]
+        [InlineData(WideStackedUnnest, "[1, 2, 3, 4, 5, [a, b], [c], a, 1, c, 1]", "[1, 2, 3, 4, 5, [a, b], [c], b, 2, c, 1]")]
+        public void ShouldPassArraysThroughStackedUncollects(string sql, params string[] expected)
+        {
+            Run(sql, true, planOnly: true, add: UncollectMerge, remove: TheirUncollect)[0]
+                .Should().Contain("ClrCursorUncollect(passthrough=[{0, 1, 2, 3, 4", "'{0}' should be planned through stacked pass-through uncollects", sql);
+
+            Run(sql, true, add: UncollectMerge, remove: TheirUncollect)
+                .Should().Equal(expected, "'{0}' should give what Calcite gives without the merge", sql);
+        }
+
+        /// <summary>
+        /// Pins the Apache Calcite defect <c>UncollectRow</c> works around: once this stops throwing, Calcite reads
+        /// its own uncollect rows, and <c>ClrCursorUncollect</c> should hand on Calcite's rows again.
+        /// </summary>
+        [Theory]
+        [InlineData(NarrowStackedUnnest)]
+        [InlineData(WideStackedUnnest)]
+        public void ShouldPinCalcitesStackedUncollectDefect(string sql)
+        {
+            Exception? failure = null;
+            try
+            {
+                Run(sql, false, add: UncollectMerge);
+            }
+            catch (Exception e)
+            {
+                failure = e;
+                while (failure.InnerException is not null)
+                    failure = failure.InnerException;
+            }
+
+            failure.Should().BeAssignableTo<InvalidCastException>("'{0}' should still fail under EnumerableConvention with the merge", sql);
+        }
+
         [Fact]
         public void ShouldAgreeOnUnnestingAnArray() =>
             SameThrough("ClrCursorUncollect", "SELECT * FROM UNNEST(ARRAY[3, 4]) AS T2(y)", remove: TheirUncollect);
