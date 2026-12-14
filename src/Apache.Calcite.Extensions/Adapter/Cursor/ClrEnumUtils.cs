@@ -114,6 +114,25 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
             return (J.Expression)translator.translateList(nodes, storageTypes).get(0);
         }
 
+        /// <summary>
+        /// Refuses a join any of whose keys holds a GEOGRAPHY value, before equality, hashing or ordering is
+        /// generated for it. Mirrors the package-private <c>EnumUtils.checkGeographyJoinKeys</c>.
+        /// </summary>
+        /// <param name="join">The join being implemented.</param>
+        /// <exception cref="java.lang.UnsupportedOperationException">A key of either input contains
+        /// GEOGRAPHY.</exception>
+        public static void CheckGeographyJoinKeys(Join join)
+        {
+            var info = join.analyzeCondition();
+
+            for (var i = info.leftKeys.iterator(); i.hasNext();)
+                if (org.apache.calcite.sql.type.SqlTypeUtil.containsGeography(((org.apache.calcite.rel.type.RelDataTypeField)join.getLeft().getRowType().getFieldList().get(((java.lang.Integer)i.next()).intValue())).getType()))
+                    throw new java.lang.UnsupportedOperationException("Local GEOGRAPHY join keys are not supported");
+
+            for (var i = info.rightKeys.iterator(); i.hasNext();)
+                if (org.apache.calcite.sql.type.SqlTypeUtil.containsGeography(((org.apache.calcite.rel.type.RelDataTypeField)join.getRight().getRowType().getFieldList().get(((java.lang.Integer)i.next()).intValue())).getType()))
+                    throw new java.lang.UnsupportedOperationException("Local GEOGRAPHY join keys are not supported");
+        }
 
         /// <summary>
         /// Returns the linq4j join type of the same name. Mirrors the package private
@@ -263,8 +282,8 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
             var leftCalcite = PhysTypeImpl.of(implementor.TypeFactory, leftPhysType.RelRowType, leftPhysType.Format, false);
             var rightCalcite = PhysTypeImpl.of(implementor.TypeFactory, rightPhysType.RelRowType, rightPhysType.Format, false);
 
-            var left_ = J.Expressions.parameter(leftCalcite.getJavaRowType(), "left");
-            var right_ = J.Expressions.parameter(rightCalcite.getJavaRowType(), "right");
+            var left_ = J.Expressions.parameter(java.lang.reflect.Modifier.FINAL, leftCalcite.getJavaRowType(), "left");
+            var right_ = J.Expressions.parameter(java.lang.reflect.Modifier.FINAL, rightCalcite.getJavaRowType(), "right");
 
             // the lambda takes the boxed rows the join's cursors carry
             var leftParameter = Expression.Parameter(leftPhysType.RowType, "left");

@@ -22,8 +22,8 @@ namespace Apache.Calcite.Extensions.Prepare
     /// </summary>
     /// <remarks>
     /// The counterpart of Calcite's <c>Prepare</c>: conversion to relational algebra, <c>EXPLAIN</c>
-    /// handling, flattening, decorrelation, field trimming, optimization and implementation, in Calcite's
-    /// order. A subclass supplies the validator, converter and implementation.
+    /// handling, flattening, field trimming, optimization (whose program decorrelates) and implementation,
+    /// in Calcite's order. A subclass supplies the validator, converter and implementation.
     /// </remarks>
     public abstract class ClrPrepare
     {
@@ -289,9 +289,8 @@ namespace Apache.Calcite.Extensions.Prepare
 
             root = root.withRel(FlattenTypes(root.rel, true));
 
-            // TopDownGeneralDecorrelator runs inside the program, after sub-queries are removed
-            if (context.config().forceDecorrelate() && context.config().topDownGeneralDecorrelationEnabled() == false)
-                root = root.withRel(Decorrelate(sqlToRelConverter, sqlQuery, root.rel));
+            // decorrelation is left to the program, which removes sub-queries first: decorrelating a mixture of
+            // RexSubQuery expressions and Correlate nodes can leave dangling correlation variables
 
             if (((SqlToRelConverter.Config)configHolder.get()).isTrimUnusedFields())
             {

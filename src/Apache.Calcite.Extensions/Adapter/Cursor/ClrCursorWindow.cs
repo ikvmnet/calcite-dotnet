@@ -919,7 +919,7 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                     return i_;
 
                 // the offset is converted to int, as it indexes the partition array
-                var offs = EnumUtils.convert(ClrEnumUtils.Translate(translator, bound.getOffset(), null), J.Primitive.INT.primitiveClass);
+                var offs = EnumUtils.convert(ClrEnumUtils.Translate(translator, bound.getOffset() ?? throw new java.lang.NullPointerException("offset for window bound " + bound), null), J.Primitive.INT.primitiveClass);
 
                 return bound.isFollowing()
                     ? J.Expressions.add(i_, offs)
@@ -955,7 +955,7 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
             if (bound.isCurrentRow() == false)
             {
                 var key = val;
-                var offs = ClrEnumUtils.Translate(translator, bound.getOffset(), null);
+                var offs = ClrEnumUtils.Translate(translator, bound.getOffset() ?? throw new java.lang.NullPointerException("offset for window bound " + bound), null);
                 val = bound.isFollowing() ? J.Expressions.add(val, offs) : J.Expressions.subtract(val, offs);
 
                 // a null key's offset bounds are the edges of its peer group: the arithmetic stays in the non-null
