@@ -531,29 +531,17 @@ than Java.
 
 ## Decide whether to turn on 1.43's top-down decorrelator
 
-A correlated `EXISTS` whose inner relation contains an `UNNEST` does not decorrelate — issue 125.
-`RelDecorrelator` rewrites the correlate into a join and leaves the correlation live inside the right
-input, so the implementor is handed `Calc($cor1.ID) / NestedLoopJoin(condition=true) / [scan,
-Aggregate/Calc($cor1)]` and nothing binds `$cor1`; a join does not bind a correlation variable, only a
-`Correlate` does. Both conventions throw alike, which
-`ShouldAgreeOnFailingACorrelatedExistsOverAnUncollect` holds, and with `forceDecorrelate=false` the
-correlate survives and the statement answers correctly, so the plan the decorrelator produces is
-malformed and the plan it leaves alone is not.
-
 `Programs.DecorrelateProgram` chooses between `RelDecorrelator` and `TopDownGeneralDecorrelator` on
-`topDownGeneralDecorrelationEnabled`, and the top-down one answers this statement correctly *with*
-decorrelation — measured, `OK [1]` where the default throws. `RelDecorrelator` itself is unchanged in
-the parts at fault: 288 lines differ between 1.42 and 1.43 and none of them touch
-`removeCorrelationViaRule`, its three rules, or the bail-outs. The property is 1.43 only.
+`topDownGeneralDecorrelationEnabled`. It is off by default, as it is in Calcite.
+`CalciteConnectionStringBuilder.TopDownGeneralDecorrelationEnabled` and
+`CalciteConnectionProperties.TopDownGeneralDecorrelationEnabled` write the property Calcite reads, and nothing
+else in this project reads it: the pipeline skips its own decorrelation where the property is set.
 
-**That lever is reachable now.** `CalciteConnectionStringBuilder.TopDownGeneralDecorrelationEnabled` and
-`CalciteConnectionProperties.TopDownGeneralDecorrelationEnabled` write the property Calcite reads, and
-nothing else in this project reads it: the choice is `Programs.DecorrelateProgram`'s, out of the connection
-config, and the pipeline already skips its own decorrelation where the property is set.
-`ShouldRunACorrelatedExistsOverAnUncollectWithTopDownDecorrelation` holds the statement through the prepare
-pipeline and `Should_execute_a_correlated_exists_over_an_uncollect_with_top_down_decorrelation` through the
-connection string. Turning it on *by default* is still a decision not taken — it is a different algorithm
-over every statement, not a fix aimed at this one.
+A correlated `EXISTS` whose inner relation contains an `UNNEST` (issue 125) answers under both, because
+`RelDecorrelator` merges a correlate over an uncollect into a pass-through uncollect before it decorrelates
+(`ShouldAgreeOnACorrelatedExistsOverAnUncollect`, `ShouldRunACorrelatedExistsOverAnUncollectWithTopDownDecorrelation`).
+Turning the top-down one on *by default* is a different algorithm over every statement, and is a decision
+not taken.
 
 ## `collations(JdbcToEnumerableConverter)` has no counterpart for the adapter's converters — *small*
 

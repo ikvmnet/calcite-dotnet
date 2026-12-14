@@ -1311,8 +1311,8 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor.Tests
 
         // UNNEST over a column of type ANY. EnumerableUncollect asks NonNullableAccessors.getComponentTypeOrThrow
         // for an element type, which ANY lacks, and throws when the plan is implemented; this convention fails
-        // the same way. Each plan is a correlate whose right input is the uncollect, because decorrelation
-        // cannot remove an UNNEST of a correlation variable.
+        // the same way. Each plan is a correlate whose right input is the uncollect: decorrelation merges a
+        // correlate over an uncollect only where it knows the collection's type, and cannot remove the rest.
 
         [Fact]
         public void ShouldFailToUncollectAnAnyColumn() =>
@@ -2861,6 +2861,14 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor.Tests
         [Fact]
         public void ShouldAgreeOnACorrelateOverABoxedPrimitive() =>
             Same("SELECT e.\"empid\" FROM \"HR\".\"emps\" e WHERE NOT EXISTS (SELECT 1 FROM \"HR\".\"depts\" d WHERE d.\"deptno\" = e.\"commission\") ORDER BY 1");
+
+        /// <summary>
+        /// An UNNEST of a correlation variable under a filter that reads the outer row, which decorrelation leaves
+        /// as a correlate.
+        /// </summary>
+        [Fact]
+        public void ShouldAgreeOnACorrelateOverAFilteredUnnest() =>
+            Same("SELECT t.\"x\", u.\"y\" FROM (VALUES (1, ARRAY[10, 20]), (2, ARRAY[30])) AS t(\"x\", \"xs\"), LATERAL (SELECT v.\"y\" FROM UNNEST(t.\"xs\") AS v(\"y\") WHERE v.\"y\" > t.\"x\" * 10) AS u ORDER BY 1, 2");
 
         /// <summary>
         /// A scalar sub-query correlated on two columns at once, in a query with its own filter.

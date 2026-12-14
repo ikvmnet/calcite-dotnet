@@ -290,42 +290,31 @@ namespace Apache.Calcite.Extensions.Prepare.Tests
         }
 
         /// <summary>
-        /// Both pipelines fail a correlated <c>EXISTS</c> whose inner relation contains an <c>UNNEST</c>,
-        /// because <c>RelDecorrelator</c> produces a malformed plan.
+        /// Both pipelines answer a correlated <c>EXISTS</c> whose inner relation contains an <c>UNNEST</c>, and
+        /// agree.
         /// </summary>
         /// <remarks>
-        /// <c>RelDecorrelator</c> rewrites the correlate into a join and leaves the correlation variable in
-        /// the right input, where nothing binds it:
-        /// <c>Calc($cor1.ID) / NestedLoopJoin(condition=true) / [scan, Aggregate/Calc($cor1)]</c>. Only a
-        /// <c>Correlate</c> binds a correlation variable.
+        /// <c>RelDecorrelator</c> merges a <c>Correlate</c> over an <c>Uncollect</c> into an <c>Uncollect</c>
+        /// that passes its input's fields through before it decorrelates, so the inner relation reaches the
+        /// decorrelation without a correlate and the variable is bound. Without that merge it rewrote the
+        /// correlate into a join that left the variable unbound, and both pipelines failed.
         ///
-        /// <para>Calcite fails on the same plan, and this reproduces that; the test asserts both sides so that
-        /// an upstream fix shows up here. Only the report differs.
-        /// <c>EnumerableRelImplementor.getCorrelVariableGetter</c> guards with an <c>assert</c>, which is off at
-        /// run time, so Calcite throws a <c>NullPointerException</c> that <c>implementRoot</c> attaches with
-        /// <c>addSuppressed</c> rather than as a cause. This convention raises the message the assertion
-        /// carries.</para>
-        ///
-        /// <para>The statement runs without decorrelation
+        /// <para>The statement also runs without decorrelation
         /// (<see cref="ShouldRunACorrelatedExistsOverAnUncollectWithoutDecorrelation"/>) and with the top-down
         /// decorrelator (<see cref="ShouldRunACorrelatedExistsOverAnUncollectWithTopDownDecorrelation"/>).</para>
         /// </remarks>
         [Fact]
-        public void ShouldAgreeOnFailingACorrelatedExistsOverAnUncollect()
+        public void ShouldAgreeOnACorrelatedExistsOverAnUncollect()
         {
-            var theirs = () => RunCalcite(CorrelatedExistsOverAnUncollect);
-            theirs.Should().Throw<java.lang.IllegalStateException>(
-                "Calcite implements this plan; if it has been fixed upstream, follow it");
+            var calcite = RunCalcite(CorrelatedExistsOverAnUncollect);
+            var clr = RunClr(CorrelatedExistsOverAnUncollect);
 
-            var mine = Assert.ThrowsAny<java.lang.IllegalStateException>(
-                () => RunClr(CorrelatedExistsOverAnUncollect));
-
-            string.Join(" <- ", Chain(mine)).Should().Contain("Correlation variable",
-                "the reason is the unbound variable, and unlike Calcite's we say so");
+            calcite.Should().Equal(["1"]);
+            clr.Should().Equal(calcite);
         }
 
         /// <summary>
-        /// The statement of <see cref="ShouldAgreeOnFailingACorrelatedExistsOverAnUncollect"/> runs correctly
+        /// The statement of <see cref="ShouldAgreeOnACorrelatedExistsOverAnUncollect"/> runs correctly
         /// with decorrelation turned off.
         /// </summary>
         /// <remarks>
