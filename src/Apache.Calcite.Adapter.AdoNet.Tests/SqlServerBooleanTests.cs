@@ -164,6 +164,7 @@ namespace Apache.Calcite.Adapter.AdoNet.Tests
         [InlineData("B IS NULL", "false,false,false,false,true,true")]
         [InlineData("CASE WHEN B THEN 'y' ELSE 'n' END", "y,y,n,n,n,n")]
         [InlineData("CASE WHEN ID > 3 THEN TRUE ELSE A END", "true,false,true,true,true,true")]
+        [InlineData("CASE WHEN ID > 3 THEN CAST(NULL AS BOOLEAN) ELSE B END", "true,true,false,null,null,null")]
         public void AConditionCanBeSelected(string expression, string expected)
         {
             Assert.Equal(expected, Run($"SELECT {expression} FROM ADO.FLAGS ORDER BY ID").Rows);
@@ -181,6 +182,23 @@ namespace Apache.Calcite.Adapter.AdoNet.Tests
         public void ABitCanStandInOtherClauses(string sql, string expected)
         {
             Assert.Equal(expected, Run(sql).Rows);
+        }
+
+        /// <summary>
+        /// A window function runs on the server, whatever its frame and with a flag or a condition among its keys.
+        /// </summary>
+        /// <param name="expression">The window function.</param>
+        /// <param name="expected">Its value in each row, in order.</param>
+        [Theory]
+        [InlineData("SUM(ID) OVER (PARTITION BY A ORDER BY ID)", "1,2,4,6,9,12")]
+        [InlineData("SUM(ID) OVER (ORDER BY ID ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)", "1,3,5,7,9,11")]
+        [InlineData("COUNT(*) OVER (PARTITION BY ID > 4)", "4,4,4,4,2,2")]
+        public void AWindowFunctionRunsOnTheServer(string expression, string expected)
+        {
+            var (rows, statement) = Run($"SELECT {expression} FROM ADO.FLAGS ORDER BY ID");
+
+            Assert.Equal(expected, rows);
+            Assert.Contains("OVER", statement);
         }
 
         /// <summary>

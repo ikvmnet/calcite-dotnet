@@ -109,8 +109,8 @@ namespace Apache.Calcite.Adapter.AdoNet.Metadata
         /// </remarks>
         SqlNode? Condition(SqlNode? node)
         {
-            // the dialect writes a literal here as a condition of its own, (1 = 1)
-            if (node is null || node is SqlLiteral)
+            // the dialect writes TRUE or FALSE here as a condition of its own, (1 = 1), but NULL as a bare value
+            if (node is null || (node is SqlLiteral literal && literal.getValue() is not null))
                 return node;
 
             if (IsCondition(node) == false)
@@ -160,9 +160,31 @@ namespace Apache.Calcite.Adapter.AdoNet.Metadata
         /// <inheritdoc />
         public override SqlNode visit(SqlLiteral literal)
         {
-            return literal.getTypeName()?.name() == nameof(SqlTypeName.BOOLEAN) && literal.getValue() is java.lang.Boolean value
+            if (literal.getTypeName()?.name() != nameof(SqlTypeName.BOOLEAN))
+                return (SqlNode)base.visit(literal);
+
+            // UNKNOWN is a BOOLEAN literal with no value, which the dialect writes as nothing at all
+            return literal.getValue() is java.lang.Boolean value
                 ? Bit(value.booleanValue())
-                : (SqlNode)base.visit(literal);
+                : SqlLiteral.createNull(literal.getParserPosition());
+        }
+
+        /// <summary>
+        /// Rewrites the partition and order keys of a window, which are values.
+        /// </summary>
+        /// <param name="window">The window.</param>
+        /// <returns>The window to write.</returns>
+        /// <remarks>
+        /// The other operands stay as they are: whether the frame is in rows and whether it may be partial are held as
+        /// <c>BOOLEAN</c> literals that <see cref="SqlWindow"/> reads back, not values the statement writes.
+        /// </remarks>
+        SqlNode Window(SqlWindow window)
+        {
+            var operands = window.getOperandList().toArray(new SqlNode[0]);
+            var copy = System.Array.ConvertAll(operands, o => (SqlNode)o);
+            copy[2] = (SqlNode)copy[2].accept(this);
+            copy[3] = (SqlNode)copy[3].accept(this);
+            return window.getOperator().createCall(null, window.getParserPosition(), copy);
         }
 
         /// <inheritdoc />
@@ -179,6 +201,9 @@ namespace Apache.Calcite.Adapter.AdoNet.Metadata
                 copy.setHaving(having);
                 return copy;
             }
+
+            if (call is SqlWindow window)
+                return Window(window);
 
             if (call is SqlJoin join)
             {
