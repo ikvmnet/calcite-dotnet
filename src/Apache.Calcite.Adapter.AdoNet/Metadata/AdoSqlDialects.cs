@@ -125,8 +125,8 @@ namespace Apache.Calcite.Adapter.AdoNet.Metadata
         /// <para>
         /// These correct Calcite rather than reproduce it, because a dialect's output is judged by the server that
         /// runs it. <see cref="getCastSpec"/> writes an unbounded string or binary type as <c>(MAX)</c> and
-        /// <c>UUID</c> as <c>UNIQUEIDENTIFIER</c>; <see cref="unparseCall"/> parenthesises <c>MOD</c> for the
-        /// <c>%</c> it is written as; and <see cref="unparseTopN"/> and <see cref="unparseOffsetFetch"/> write row
+        /// <c>UUID</c> as <c>UNIQUEIDENTIFIER</c> and <c>BOOLEAN</c> as <c>BIT</c>; <see cref="unparseCall"/>
+        /// parenthesises <c>MOD</c> for the <c>%</c> it is written as; and <see cref="unparseTopN"/> and <see cref="unparseOffsetFetch"/> write row
         /// counts as integers.
         /// </para>
         /// <para>
@@ -300,7 +300,7 @@ namespace Apache.Calcite.Adapter.AdoNet.Metadata
             /// </para>
             /// <para>
             /// <c>UUID</c> is written <c>UNIQUEIDENTIFIER</c>, SQL Server's name for the type; it has no type named
-            /// <c>UUID</c>.
+            /// <c>UUID</c>. <c>BOOLEAN</c> is written <c>BIT</c> for the same reason.
             /// </para>
             /// </remarks>
             public override SqlNode getCastSpec(RelDataType type)
@@ -310,6 +310,9 @@ namespace Apache.Calcite.Adapter.AdoNet.Metadata
 
                 if (type.getSqlTypeName()?.name() == nameof(SqlTypeName.UUID))
                     return AlienSpec("UNIQUEIDENTIFIER", type);
+
+                if (type.getSqlTypeName()?.name() == nameof(SqlTypeName.BOOLEAN))
+                    return AlienSpec("BIT", type);
 
                 return base.getCastSpec(type);
             }

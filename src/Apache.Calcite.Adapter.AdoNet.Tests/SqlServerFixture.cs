@@ -256,6 +256,10 @@ namespace Apache.Calcite.Adapter.AdoNet.Tests
                 """);
             Execute("INSERT INTO dbo.CAT (ID, A, B) VALUES (1, 'aa', 'bb'), (2, 'cc', NULL), (3, 'dd', 'ee')");
 
+            // every pairing of a flag that is never null with one that can be
+            Execute("CREATE TABLE dbo.FLAGS (ID INT NOT NULL PRIMARY KEY, A BIT NOT NULL, B BIT NULL)");
+            Execute("INSERT INTO dbo.FLAGS (ID, A, B) VALUES (1, 1, 1), (2, 0, 1), (3, 1, 0), (4, 0, 0), (5, 1, NULL), (6, 0, NULL)");
+
             // one column of each type the information schema names differently, so a gap in the type mapping
             // fails a test; row 1 holds values and row 2 only nulls
             Execute("""

@@ -4,6 +4,7 @@ using System.Data;
 using System.Data.Common;
 using System.Data.OleDb;
 
+using org.apache.calcite.rel.type;
 using org.apache.calcite.sql;
 
 namespace Apache.Calcite.Adapter.AdoNet.Metadata
@@ -100,6 +101,15 @@ namespace Apache.Calcite.Adapter.AdoNet.Metadata
 
             /// <inheritdoc />
             public string GetParameterName(int index) => "?";
+
+            /// <inheritdoc />
+            /// <remarks>
+            /// Changes only a statement for SQL Server; see <see cref="SqlServerBooleanShuttle"/>.
+            /// </remarks>
+            public SqlNode Rewrite(SqlNode statement, SqlDialect dialect, RelDataTypeFactory typeFactory)
+            {
+                return SqlServerBooleanShuttle.Rewrite(statement, dialect, typeFactory);
+            }
 
         }
 

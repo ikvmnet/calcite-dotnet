@@ -78,7 +78,8 @@ namespace Apache.Calcite.Adapter.AdoNet.Metadata
         /// Parameters are named <c>@P0</c>, <c>@P1</c> and so on. Every <c>UUID</c> literal is rewritten to
         /// <c>CAST('…' AS UNIQUEIDENTIFIER)</c>: Calcite unparses it as <c>UUID '…'</c> without consulting the
         /// dialect (<c>SqlUuidLiteral.unparse</c>), and SQL Server has neither that literal syntax nor a <c>UUID</c>
-        /// type. The rewrite can go once Calcite lets a dialect write the literal.
+        /// type. The rewrite can go once Calcite lets a dialect write the literal. Conditions and <c>bit</c> values are
+        /// then told apart by <see cref="SqlServerBooleanShuttle"/>.
         /// </remarks>
         public override IAdoSqlSyntax Syntax => _syntax ??= new SqlServerSqlSyntax();
 
@@ -86,7 +87,7 @@ namespace Apache.Calcite.Adapter.AdoNet.Metadata
 
         /// <summary>
         /// SQL Server's syntax: the default parameter names, and every <c>UUID</c> literal rewritten as a cast of its
-        /// text.
+        /// text, and conditions and <c>bit</c> values each written as the server takes them.
         /// </summary>
         sealed class SqlServerSqlSyntax : IAdoSqlSyntax
         {
@@ -94,7 +95,8 @@ namespace Apache.Calcite.Adapter.AdoNet.Metadata
             /// <inheritdoc />
             public SqlNode Rewrite(SqlNode statement, SqlDialect dialect, RelDataTypeFactory typeFactory)
             {
-                return (SqlNode)statement.accept(new UuidLiteralShuttle(dialect, typeFactory));
+                var rewritten = (SqlNode)statement.accept(new UuidLiteralShuttle(dialect, typeFactory));
+                return SqlServerBooleanShuttle.Rewrite(rewritten, dialect, typeFactory);
             }
 
             /// <summary>
