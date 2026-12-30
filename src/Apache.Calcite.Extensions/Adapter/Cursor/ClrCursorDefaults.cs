@@ -8172,10 +8172,6 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
             Func<WindowFrame, TAccumulator, TAccumulator>? uncachedResult,
             Func<WindowFrame, TAccumulator, TResult> selector)
         {
-            // with an exclusion other than NO OTHER, the same bounds do not mean the same rows from one current
-            // row to the next, so every recomputed frame starts afresh
-            var excluding = exclude == null || exclude.name() != nameof(org.apache.calcite.rex.RexWindowExclusion.EXCLUDE_NO_OTHER);
-
             var frame = new WindowFrame();
             var accumulator = accumulatorInitializer();
 
@@ -8219,17 +8215,16 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                     // with no cached result there is no frame to maintain; Calcite omits this block then
                     if (cachedResult != null)
                     {
-                        var lowerChanged = lowerBoundCanChange && frame.Start != previousStart;
+                        // the same bounds do not mean the same rows where the exclusion has moved, so the frame is
+                        // then started again even if neither bound has
+                        var startOrExclusionChanged = lowerBoundCanChange && frame.Start != previousStart || ExclusionChanged(exclude, comparator, rows, i);
 
-                        // Calcite's guard asks only whether the bounds moved, not about the exclusion, so an
-                        // UNBOUNDED PRECEDING to UNBOUNDED FOLLOWING frame is computed for row 0 and never again,
-                        // and an EXCLUDE on it excludes nothing after row 0. This reproduces EnumerableWindow
-                        if (lowerChanged || frame.End != previousEnd)
+                        if (startOrExclusionChanged || frame.End != previousEnd)
                         {
                             var position = frame.Start;
 
                             // a frame that only grew at its end is carried on with rather than started again
-                            if (excluding || lowerChanged || frame.End < previousEnd)
+                            if (startOrExclusionChanged || frame.End < previousEnd)
                                 accumulator = reset != null ? reset(frame, accumulator) : accumulator;
                             else
                                 position = previousEnd + 1;
@@ -8397,6 +8392,28 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                     rows.clear();
                     break;
             }
+        }
+
+        /// <summary>
+        /// Returns whether the rows excluded from a frame may differ from those excluded for the previous row.
+        /// </summary>
+        /// <param name="exclude">The window's exclusion, or null for none.</param>
+        /// <param name="comparator">Orders the partition's rows; two rows it compares equal are peers.</param>
+        /// <param name="rows">The partition's rows, sorted.</param>
+        /// <param name="index">The row being evaluated.</param>
+        /// <returns>True if a frame accumulated for the previous row cannot be carried on with.</returns>
+        /// <remarks>
+        /// Mirrors <c>exclusionChanged</c> in <c>EnumerableWindow.implement</c>. CURRENT ROW and TIES depend on the
+        /// row itself, and GROUP only on its peer group.
+        /// </remarks>
+        static bool ExclusionChanged(org.apache.calcite.rex.RexWindowExclusion? exclude, java.util.Comparator comparator, object[] rows, int index)
+        {
+            return exclude?.name() switch
+            {
+                nameof(org.apache.calcite.rex.RexWindowExclusion.EXCLUDE_NO_OTHER) => false,
+                nameof(org.apache.calcite.rex.RexWindowExclusion.EXCLUDE_GROUP) => index == 0 || comparator.compare(rows[index], rows[index - 1]) != 0,
+                _ => true,
+            };
         }
 
         /// <summary>
