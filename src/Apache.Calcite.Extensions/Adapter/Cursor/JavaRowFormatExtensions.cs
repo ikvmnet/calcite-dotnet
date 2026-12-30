@@ -340,14 +340,12 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor
                     return Expression.Call(null, FlatListOf[expressions.Count - 2], arguments);
                 }
 
-                // Calcite builds a Comparable[]; IKVM compiles java.lang.Comparable in signatures as
-                // IComparable, which a string implements, whereas java.lang.Comparable is only a ghost
-                // interface of System.String
+                // an Object[] rather than a Comparable[], because a field can be an ARRAY, which is a List
                 var elements = new Expression[expressions.Count];
                 for (int i = 0; i < elements.Length; i++)
-                    elements[i] = ClrEnumUtils.Convert(expressions[i], typeof(IComparable));
+                    elements[i] = ClrEnumUtils.Convert(expressions[i], typeof(object));
 
-                return Expression.Call(null, FlatListCopyOf, Expression.NewArrayInit(typeof(IComparable), elements));
+                return Expression.Call(null, FlatListCopyOf, Expression.NewArrayInit(typeof(object), elements));
             }
 
         }

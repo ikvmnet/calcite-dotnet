@@ -2064,8 +2064,7 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor.Tests
         [Fact]
         public void ShouldAgreeOnFirstAndLastValue() => Same("SELECT \"ID\", FIRST_VALUE(\"AMOUNT\") OVER (PARTITION BY \"REGION\" ORDER BY \"ID\"), LAST_VALUE(\"AMOUNT\") OVER (PARTITION BY \"REGION\" ORDER BY \"ID\") FROM \"SALES\" ORDER BY \"ID\"");
 
-        // a running frame rather than the whole partition, because it distinguishes the three exclusions;
-        // over an unbounded frame Calcite excludes nothing after the first row (see below)
+        // a running frame, whose end moves with every row; over an unbounded one only the exclusion moves (see below)
         [Fact]
         public void ShouldAgreeOnExcludingTheCurrentRow() => Same("SELECT \"ID\", COUNT(\"AMOUNT\") OVER (ORDER BY \"AMOUNT\" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) FROM \"SALES\" ORDER BY \"ID\"");
 
@@ -2076,17 +2075,27 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor.Tests
         public void ShouldAgreeOnExcludingTheGroup() => Same("SELECT \"ID\", COUNT(\"AMOUNT\") OVER (ORDER BY \"AMOUNT\" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE GROUP) FROM \"SALES\" ORDER BY \"ID\"");
 
         /// <summary>
-        /// An EXCLUDE over a frame whose bounds never move.
+        /// An EXCLUDE over a frame whose bounds never move, so that only the exclusion tells one row's frame from
+        /// the next. Rows of one region are peers where the window is ordered by it.
         /// </summary>
-        /// <remarks>
-        /// <c>EnumerableWindow</c> recomputes a frame only when its bounds move, and the exclusion is not part of
-        /// that test, so over UNBOUNDED PRECEDING to UNBOUNDED FOLLOWING the frame is computed for a partition's
-        /// first row only. The exclusion depends on the current row, so after row 0 nothing is excluded and every
-        /// row but the first counts the whole partition. <c>ClrCursorDefaults.Window</c> reproduces this Calcite
-        /// defect; the expected answer is Calcite's, not SQL's.
-        /// </remarks>
+        /// <param name="order">The window's partition and order keys.</param>
+        /// <param name="exclusion">The rows excluded.</param>
+        [Theory]
+        [InlineData("PARTITION BY \"REGION\" ORDER BY \"AMOUNT\"", "CURRENT ROW")]
+        [InlineData("PARTITION BY \"REGION\" ORDER BY \"AMOUNT\"", "TIES")]
+        [InlineData("PARTITION BY \"REGION\" ORDER BY \"AMOUNT\"", "GROUP")]
+        [InlineData("ORDER BY \"REGION\"", "CURRENT ROW")]
+        [InlineData("ORDER BY \"REGION\"", "TIES")]
+        [InlineData("ORDER BY \"REGION\"", "GROUP")]
+        public void ShouldAgreeOnExcludingOverAnUnboundedFrame(string order, string exclusion) =>
+            Same($"SELECT \"ID\", COUNT(\"AMOUNT\") OVER ({order} ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE {exclusion}), SUM(\"ID\") OVER ({order} ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE {exclusion}) FROM \"SALES\" ORDER BY \"ID\"");
+
+        /// <summary>
+        /// An EXCLUDE GROUP whose frame grows by a row at a time within one peer group, where the accumulated
+        /// frame is carried on with.
+        /// </summary>
         [Fact]
-        public void ShouldAgreeOnExcludingTheCurrentRowOverAnUnboundedFrame() => Same("SELECT \"ID\", COUNT(\"AMOUNT\") OVER (PARTITION BY \"REGION\" ORDER BY \"AMOUNT\" ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) FROM \"SALES\" ORDER BY \"ID\"");
+        public void ShouldAgreeOnExcludingAGroupOfPeersFromARunningFrame() => Same("SELECT \"REGION\", COUNT(*) OVER (ORDER BY \"REGION\" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE GROUP) FROM \"SALES\" ORDER BY 1, 2");
 
         [Fact]
         public void ShouldAgreeOnNtile() => Same("SELECT \"ID\", NTILE(2) OVER (ORDER BY \"ID\") FROM \"SALES\" ORDER BY \"ID\"");
@@ -2785,12 +2794,9 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor.Tests
 
         // Two UNNESTs of one row's arrays, which CORRELATE_UNCOLLECT_MERGE merges into stacked pass-through
         // uncollects (Calcite's planning here applies it on its own), so the upper one reads its collection from a
-        // row the lower one built and the arrays pass through both. Calcite's uncollect rows cast every field to
-        // Comparable as it is read, so EnumerableConvention throws on that plan: an Apache Calcite defect, pinned
-        // below. ClrCursorUncollect diverges to read them, and its rows are checked against the ones Calcite
-        // gives without the merge (a Correlate over collection-only uncollects, run through jdbc:calcite:).
-        // FlatLists builds flat lists up to six fields and casting ones above, so the narrow query fails only where
-        // its seven-field output is read, and the wide one inside the upper uncollect, reading the lower's row.
+        // row the lower one built and the arrays pass through both. FlatLists builds a different list above six
+        // fields: the narrow query reaches it only in its seven-field output, and the wide one in the lower
+        // uncollect's row as well.
 
         static readonly RelOptRule[] UncollectMerge = [org.apache.calcite.rel.rules.CoreRules.CORRELATE_UNCOLLECT_MERGE];
 
@@ -2805,40 +2811,20 @@ namespace Apache.Calcite.Extensions.Adapter.Cursor.Tests
             "LEFT JOIN UNNEST(t.\"Y\") WITH ORDINALITY AS w(\"V2\", \"O2\") ON TRUE";
 
         [Theory]
-        [InlineData(NarrowStackedUnnest, "[1, [a, b], [c], a, 1, c, 1]", "[1, [a, b], [c], b, 2, c, 1]")]
-        [InlineData(WideStackedUnnest, "[1, 2, 3, 4, 5, [a, b], [c], a, 1, c, 1]", "[1, 2, 3, 4, 5, [a, b], [c], b, 2, c, 1]")]
-        public void ShouldPassArraysThroughStackedUncollects(string sql, params string[] expected)
-        {
-            Run(sql, true, planOnly: true, add: UncollectMerge, remove: TheirUncollect)[0]
-                .Should().Contain("ClrCursorUncollect(passthrough=[{0, 1, 2, 3, 4", "'{0}' should be planned through stacked pass-through uncollects", sql);
-
-            Run(sql, true, add: UncollectMerge, remove: TheirUncollect)
-                .Should().Equal(expected, "'{0}' should give what Calcite gives without the merge", sql);
-        }
-
-        /// <summary>
-        /// Pins the Apache Calcite defect <c>UncollectRow</c> works around: once this stops throwing, Calcite reads
-        /// its own uncollect rows, and <c>ClrCursorUncollect</c> should hand on Calcite's rows again.
-        /// </summary>
-        [Theory]
         [InlineData(NarrowStackedUnnest)]
         [InlineData(WideStackedUnnest)]
-        public void ShouldPinCalcitesStackedUncollectDefect(string sql)
-        {
-            Exception? failure = null;
-            try
-            {
-                Run(sql, false, add: UncollectMerge);
-            }
-            catch (Exception e)
-            {
-                failure = e;
-                while (failure.InnerException is not null)
-                    failure = failure.InnerException;
-            }
+        public void ShouldAgreeOnPassingArraysThroughStackedUncollects(string sql) =>
+            SameThrough("ClrCursorUncollect(passthrough=[{0, 1, 2, 3, 4", sql, remove: TheirUncollect, add: UncollectMerge);
 
-            failure.Should().BeAssignableTo<InvalidCastException>("'{0}' should still fail under EnumerableConvention with the merge", sql);
-        }
+        /// <summary>
+        /// A key of more than six fields, one of them an array, which <c>FlatLists</c> holds without requiring it to
+        /// be comparable.
+        /// </summary>
+        /// <param name="sql">The query.</param>
+        [Theory]
+        [InlineData("SELECT x1, a, COUNT(*) FROM (VALUES (1, 2, 3, 4, 5, 6, ARRAY[10, 20]), (1, 2, 3, 4, 5, 6, ARRAY[10, 20]), (7, 8, 9, 10, 11, 12, ARRAY[30])) AS v(x1, x2, x3, x4, x5, x6, a) GROUP BY x1, x2, x3, x4, x5, x6, a ORDER BY x1")]
+        [InlineData("SELECT v.x1, w.x1 AS y1 FROM (VALUES (1, 2, 3, 4, 5, 6, ARRAY[10, 20]), (7, 2, 3, 4, 5, 6, ARRAY[10, 20])) AS v(x1, x2, x3, x4, x5, x6, a) JOIN (VALUES (1, 2, 3, 4, 5, 6, ARRAY[10, 20]), (8, 2, 3, 4, 5, 6, ARRAY[10, 20])) AS w(x1, x2, x3, x4, x5, x6, a) ON v.x1 = w.x1 AND v.x2 = w.x2 AND v.x3 = w.x3 AND v.x4 = w.x4 AND v.x5 = w.x5 AND v.x6 = w.x6 AND v.a = w.a")]
+        public void ShouldAgreeOnAWideKeyHoldingAnArray(string sql) => Same(sql);
 
         [Fact]
         public void ShouldAgreeOnUnnestingAnArray() =>
